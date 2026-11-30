@@ -1,0 +1,13 @@
+<resources>
+    <color name="bg">#FF0B0F17</color>
+
+    <style name="Theme.IptvTv" parent="android:Theme.Material.NoActionBar">
+        <item name="android:windowBackground">@color/bg</item>
+        <item name="android:colorAccent">#FF3D8BFF</item>
+    </style>
+
+    <style name="Theme.IptvTv.Player" parent="Theme.IptvTv">
+        <item name="android:windowBackground">@android:color/black</item>
+        <item name="android:windowFullscreen">true</item>
+    </style>
+</resources>
