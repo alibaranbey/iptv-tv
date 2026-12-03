@@ -40,6 +40,8 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
 import android.widget.Toast
 import com.kendi.iptvtv.Graph
 import com.kendi.iptvtv.data.Account
@@ -314,12 +316,9 @@ fun HomeScreen(nav: Nav) {
     val firstFocus = rememberInitialFocus()
     val context = LocalContext.current
 
-    // Uygulama açılışında bir kez güncelleme denetle
-    LaunchedEffect(Unit) {
-        if (!Updater.autoChecked) {
-            Updater.autoChecked = true
-            Updater.check(context, repo.http)
-        }
+    // Ana sayfa her açıldığında (en fazla 30 dakikada bir) güncelleme denetle
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
+        Updater.checkIfDue(context, repo.http)
     }
 
     Column(
@@ -418,6 +417,7 @@ fun SettingsScreen(nav: Nav) {
     var format by remember { mutableStateOf(store.liveFormat) }
     var subtitle by remember { mutableStateOf(store.subtitleMode) }
     var audio by remember { mutableStateOf(store.audioMode) }
+    var subSize by remember { mutableStateOf(store.subtitleSize) }
 
     fun setSubtitle(mode: String) {
         subtitle = mode
@@ -470,6 +470,17 @@ fun SettingsScreen(nav: Nav) {
             TvButton("Türkçe, yoksa İngilizce", selected = subtitle == "tr_en") { setSubtitle("tr_en") }
             TvButton("Sadece Türkçe", selected = subtitle == "tr") { setSubtitle("tr") }
             TvButton("Kapalı", selected = subtitle == "off") { setSubtitle("off") }
+        }
+        Spacer(Modifier.height(16.dp))
+        Text("Altyazı boyutu (beyaz yazı, siyah kenarlık, arka plansız)", color = Muted)
+        Spacer(Modifier.height(12.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            listOf("s" to "Küçük", "m" to "Orta", "l" to "Büyük", "xl" to "Çok büyük").forEach { (key, label) ->
+                TvButton(label, selected = subSize == key) {
+                    subSize = key
+                    store.subtitleSize = key
+                }
+            }
         }
 
         Spacer(Modifier.height(32.dp))

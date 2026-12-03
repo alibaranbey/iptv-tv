@@ -31,7 +31,10 @@ import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.exoplayer.upstream.DefaultBandwidthMeter
+import android.graphics.Typeface
+import androidx.media3.ui.CaptionStyleCompat
 import androidx.media3.ui.PlayerView
+import androidx.media3.ui.SubtitleView
 import com.kendi.iptvtv.Graph
 import com.kendi.iptvtv.data.USER_AGENT
 import java.util.Locale
@@ -129,6 +132,7 @@ class PlayerActivity : ComponentActivity() {
                 Gravity.TOP or Gravity.END,
             ).apply { setMargins(48, 40, 48, 0) }
         }
+        applySubtitleStyle()
         root.addView(playerView)
         root.addView(infoView)
         root.addView(statsView)
@@ -290,6 +294,30 @@ class PlayerActivity : ComponentActivity() {
         infoView.visibility = View.VISIBLE
         handler.removeCallbacks(hideInfo)
         handler.postDelayed(hideInfo, 3_500)
+    }
+
+    /** Altyazı: arka plansız beyaz yazı, okunabilirlik için ince siyah kenarlık. */
+    private fun applySubtitleStyle() {
+        val sv = playerView.subtitleView ?: return
+        sv.setApplyEmbeddedStyles(false)     // dosyanın kendi renk/arka plan ayarlarını yok say
+        sv.setApplyEmbeddedFontSizes(false)  // boyutu ayarlardaki seçim belirlesin
+        sv.setStyle(
+            CaptionStyleCompat(
+                Color.WHITE,                         // yazı
+                Color.TRANSPARENT,                   // arka plan
+                Color.TRANSPARENT,                   // pencere
+                CaptionStyleCompat.EDGE_TYPE_OUTLINE,
+                Color.BLACK,                         // kenarlık
+                Typeface.create("sans-serif-medium", Typeface.NORMAL),
+            )
+        )
+        val fraction = when (Graph.store.subtitleSize) {
+            "s" -> 0.045f
+            "l" -> 0.064f
+            "xl" -> 0.075f
+            else -> SubtitleView.DEFAULT_TEXT_SIZE_FRACTION
+        }
+        sv.setFractionalTextSize(fraction)
     }
 
     /** Ayarlardaki altyazı ve ses dili tercihlerini oynatıcıya uygular. */

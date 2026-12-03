@@ -52,8 +52,15 @@ object Updater {
     private val _state = MutableStateFlow<UpdateState>(UpdateState.Idle)
     val state: StateFlow<UpdateState> = _state
 
-    /** Ana ekranda otomatik denetim uygulama açılışında yalnızca bir kez yapılır. */
-    var autoChecked = false
+    private var lastAutoCheck = 0L
+
+    /** Ana sayfa her göründüğünde çağrılır; son denetimden 30 dakika geçtiyse yeniden denetler. */
+    fun checkIfDue(context: Context, http: OkHttpClient) {
+        val now = System.currentTimeMillis()
+        if (now - lastAutoCheck < 30 * 60 * 1000L) return
+        lastAutoCheck = now
+        check(context, http)
+    }
 
     fun currentVersionCode(context: Context): Long =
         PackageInfoCompat.getLongVersionCode(context.packageManager.getPackageInfo(context.packageName, 0))
@@ -64,7 +71,7 @@ object Updater {
     fun check(context: Context, http: OkHttpClient) {
         val app = context.applicationContext
         val s = _state.value
-        if (s is UpdateState.Checking || s is UpdateState.Downloading) return
+        if (s is UpdateState.Checking || s is UpdateState.Downloading || s is UpdateState.ReadyToInstall) return
         _state.value = UpdateState.Checking
         scope.launch {
             _state.value = try {

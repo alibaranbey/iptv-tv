@@ -82,6 +82,13 @@ class Store(context: Context) {
             prefs.edit().putString("subtitleMode", value).apply()
         }
 
+    /** Altyazı boyutu: "s" (küçük), "m" (orta), "l" (büyük), "xl" (çok büyük) */
+    var subtitleSize: String
+        get() = prefs.getString("subtitleSize", "m") ?: "m"
+        set(value) {
+            prefs.edit().putString("subtitleSize", value).apply()
+        }
+
     /** Ses dili tercihi: "orig" (dosyanın varsayılanı) veya "tr" (Türkçe öncelikli) */
     var audioMode: String
         get() = prefs.getString("audioMode", "orig") ?: "orig"
