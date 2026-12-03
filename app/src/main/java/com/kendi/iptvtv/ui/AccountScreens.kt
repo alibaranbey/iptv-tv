@@ -416,6 +416,19 @@ fun SettingsScreen(nav: Nav) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var format by remember { mutableStateOf(store.liveFormat) }
+    var subtitle by remember { mutableStateOf(store.subtitleMode) }
+    var audio by remember { mutableStateOf(store.audioMode) }
+
+    fun setSubtitle(mode: String) {
+        subtitle = mode
+        store.subtitleMode = mode
+        store.lastSubtitleLang = null
+    }
+
+    fun setAudio(mode: String) {
+        audio = mode
+        store.audioMode = mode
+    }
     val firstFocus = rememberInitialFocus()
 
     Column(
@@ -450,6 +463,25 @@ fun SettingsScreen(nav: Nav) {
         }
 
         Spacer(Modifier.height(32.dp))
+        Text("Altyazı", fontWeight = FontWeight.SemiBold)
+        Text("Yalnızca video dosyasında bulunan diller seçilebilir. Oynatırken elle seçtiğiniz dil sonraki bölümlerde hatırlanır.", color = Muted)
+        Spacer(Modifier.height(12.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            TvButton("Türkçe, yoksa İngilizce", selected = subtitle == "tr_en") { setSubtitle("tr_en") }
+            TvButton("Sadece Türkçe", selected = subtitle == "tr") { setSubtitle("tr") }
+            TvButton("Kapalı", selected = subtitle == "off") { setSubtitle("off") }
+        }
+
+        Spacer(Modifier.height(32.dp))
+        Text("Ses dili", fontWeight = FontWeight.SemiBold)
+        Text("Dosyada birden fazla ses varsa hangisinin önce seçileceği.", color = Muted)
+        Spacer(Modifier.height(12.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            TvButton("Dosyanın varsayılanı", selected = audio == "orig") { setAudio("orig") }
+            TvButton("Türkçe öncelikli", selected = audio == "tr") { setAudio("tr") }
+        }
+
+        Spacer(Modifier.height(32.dp))
         Text("Veriler", fontWeight = FontWeight.SemiBold)
         Spacer(Modifier.height(12.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -472,6 +504,7 @@ fun SettingsScreen(nav: Nav) {
         Spacer(Modifier.height(8.dp))
         Text("• Kanal veya filmde OK tuşunu basılı tutmak favorilere ekler/çıkarır.", color = Muted)
         Text("• Canlı yayında yukarı/aşağı veya CH+/CH− ile kanal değiştirilir.", color = Muted)
-        Text("• Oynatıcıda OK ile kontroller açılır; ses ve altyazı dili ayarlar simgesindedir.", color = Muted)
+        Text("• Oynatıcıda OK ile kontroller ve sağ üstte görüntü/ses/altyazı bilgisi açılır.", color = Muted)
+        Text("• Altyazı ve ses dilini oynatırken kontrol çubuğundaki altyazı/ayarlar simgesinden değiştirebilirsiniz.", color = Muted)
     }
 }

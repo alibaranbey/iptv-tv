@@ -16,20 +16,26 @@ import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.annotation.OptIn
+import androidx.media3.common.C
+import androidx.media3.common.Format
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
 import androidx.media3.common.MimeTypes
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
+import androidx.media3.common.TrackSelectionParameters
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.exoplayer.upstream.DefaultBandwidthMeter
 import androidx.media3.ui.PlayerView
 import com.kendi.iptvtv.Graph
 import com.kendi.iptvtv.data.USER_AGENT
+import java.util.Locale
+import kotlin.math.roundToInt
 
 /** Oynatılacak tek bir öğe (kanal, film veya bölüm). */
 data class PlayItem(
@@ -59,6 +65,16 @@ class PlayerActivity : ComponentActivity() {
     private var player: ExoPlayer? = null
     private lateinit var playerView: PlayerView
     private lateinit var infoView: TextView
+    private lateinit var statsView: TextView
+    private var bandwidthMeter: DefaultBandwidthMeter? = null
+    private val refreshStats = object : Runnable {
+        override fun run() {
+            if (statsView.visibility == View.VISIBLE) {
+                statsView.text = statsText()
+                handler.postDelayed(this, 1_000)
+            }
+        }
+    }
     private val handler = Handler(Looper.getMainLooper())
     private var retries = 0
     private val hideInfo = Runnable { infoView.visibility = View.GONE }
@@ -83,6 +99,10 @@ class PlayerActivity : ComponentActivity() {
             setShowBuffering(PlayerView.SHOW_BUFFERING_ALWAYS)
             controllerShowTimeoutMs = 4000
             keepScreenOn = true
+            // Kontroller açılınca sağ üstte görüntü/ses/altyazı bilgisini göster
+            setControllerVisibilityListener(PlayerView.ControllerVisibilityListener { visibility ->
+                if (visibility == View.VISIBLE) showStats() else hideStats()
+            })
         }
         infoView = TextView(this).apply {
             textSize = 22f
@@ -96,8 +116,22 @@ class PlayerActivity : ComponentActivity() {
                 Gravity.TOP or Gravity.START,
             ).apply { setMargins(48, 40, 48, 0) }
         }
+        statsView = TextView(this).apply {
+            textSize = 15f
+            setTextColor(Color.WHITE)
+            setBackgroundColor(0xCC000000.toInt())
+            setPadding(28, 16, 28, 16)
+            setLineSpacing(0f, 1.15f)
+            visibility = View.GONE
+            layoutParams = FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                Gravity.TOP or Gravity.END,
+            ).apply { setMargins(48, 40, 48, 0) }
+        }
         root.addView(playerView)
         root.addView(infoView)
+        root.addView(statsView)
         setContentView(root)
     }
 
@@ -120,10 +154,14 @@ class PlayerActivity : ComponentActivity() {
             .setReadTimeoutMs(30_000)
         val mediaSourceFactory = DefaultMediaSourceFactory(DefaultDataSource.Factory(this, httpFactory))
         val renderers = DefaultRenderersFactory(this).setEnableDecoderFallback(true)
+        val meter = DefaultBandwidthMeter.Builder(this).build()
+        bandwidthMeter = meter
 
         val p = ExoPlayer.Builder(this, renderers)
             .setMediaSourceFactory(mediaSourceFactory)
+            .setBandwidthMeter(meter)
             .build()
+        p.trackSelectionParameters = trackPreferences(p.trackSelectionParameters)
         p.addListener(listener)
         playerView.player = p
         player = p
@@ -189,6 +227,14 @@ class PlayerActivity : ComponentActivity() {
             toast("Oynatılamadı: ${error.errorCodeName}")
         }
 
+        override fun onTrackSelectionParametersChanged(parameters: TrackSelectionParameters) {
+            // Kullanıcı kontrollerden bir altyazı dili seçtiyse hatırla
+            val override = parameters.overrides.values.firstOrNull { it.type == C.TRACK_TYPE_TEXT } ?: return
+            val index = override.trackIndices.firstOrNull() ?: return
+            val lang = override.mediaTrackGroup.getFormat(index).language ?: return
+            Graph.store.lastSubtitleLang = lang.substringBefore('-').lowercase(Locale.ROOT)
+        }
+
         override fun onPlaybackStateChanged(playbackState: Int) {
             if (playbackState == Player.STATE_READY) retries = 0
             if (playbackState != Player.STATE_ENDED) return
@@ -244,6 +290,128 @@ class PlayerActivity : ComponentActivity() {
         infoView.visibility = View.VISIBLE
         handler.removeCallbacks(hideInfo)
         handler.postDelayed(hideInfo, 3_500)
+    }
+
+    /** Ayarlardaki altyazı ve ses dili tercihlerini oynatıcıya uygular. */
+    private fun trackPreferences(base: TrackSelectionParameters): TrackSelectionParameters {
+        val store = Graph.store
+        val b = base.buildUpon()
+        if (store.subtitleMode == "off") {
+            b.setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true)
+        } else {
+            val langs = mutableListOf<String>()
+            store.lastSubtitleLang?.let { langs += it }
+            langs += "tr"
+            if (store.subtitleMode == "tr_en") langs += "en"
+            b.setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
+                .setPreferredTextLanguages(*langs.distinct().toTypedArray())
+        }
+        if (store.audioMode == "tr") b.setPreferredAudioLanguages("tr")
+        return b.build()
+    }
+
+    private fun showStats() {
+        statsView.text = statsText()
+        statsView.visibility = View.VISIBLE
+        handler.removeCallbacks(refreshStats)
+        handler.postDelayed(refreshStats, 1_000)
+    }
+
+    private fun hideStats() {
+        handler.removeCallbacks(refreshStats)
+        statsView.visibility = View.GONE
+    }
+
+    private fun statsText(): String {
+        val p = player ?: return ""
+        val lines = mutableListOf<String>()
+
+        val v = p.videoFormat
+        if (v != null) {
+            val parts = mutableListOf<String>()
+            if (v.width > 0 && v.height > 0) parts += "${v.width}×${v.height} (${qualityLabel(v.width, v.height)})"
+            codecName(v.sampleMimeType)?.let { parts += it }
+            if (v.frameRate > 0) parts += "${v.frameRate.roundToInt()} fps"
+            bitrateOf(v)?.let { parts += it }
+            lines += "Görüntü: " + parts.joinToString(" · ")
+        } else {
+            lines += "Görüntü: bilgi yok"
+        }
+
+        val a = p.audioFormat
+        if (a != null) {
+            val parts = mutableListOf<String>()
+            codecName(a.sampleMimeType)?.let { parts += it }
+            channelsLabel(a.channelCount)?.let { parts += it }
+            languageName(a.language)?.let { parts += it }
+            lines += "Ses: " + parts.joinToString(" · ")
+        }
+
+        val textGroups = p.currentTracks.groups.filter { it.type == C.TRACK_TYPE_TEXT }
+        var selected: String? = null
+        val available = mutableListOf<String>()
+        for (g in textGroups) {
+            for (i in 0 until g.length) {
+                val name = languageName(g.getTrackFormat(i).language) ?: "Bilinmiyor"
+                available += name
+                if (g.isTrackSelected(i)) selected = name
+            }
+        }
+        lines += if (available.isEmpty()) {
+            "Altyazı: dosyada yok"
+        } else {
+            "Altyazı: ${selected ?: "Kapalı"}  (mevcut: ${available.distinct().joinToString(", ")})"
+        }
+
+        bandwidthMeter?.bitrateEstimate?.takeIf { it > 0 }?.let {
+            lines += "Bağlantı hızı: " + String.format(Locale.US, "%.1f Mbps", it / 1_000_000.0)
+        }
+        return lines.joinToString("\n")
+    }
+
+    private fun qualityLabel(w: Int, h: Int): String = when {
+        w >= 3800 || h >= 2100 -> "4K"
+        w >= 1900 || h >= 1060 -> "Full HD"
+        w >= 1270 || h >= 700 -> "HD"
+        else -> "SD"
+    }
+
+    private fun bitrateOf(f: Format): String? {
+        val br = listOf(f.bitrate, f.averageBitrate, f.peakBitrate).firstOrNull { it > 0 } ?: return null
+        return String.format(Locale.US, "%.1f Mbps", br / 1_000_000.0)
+    }
+
+    private fun channelsLabel(count: Int): String? = when {
+        count <= 0 -> null
+        count == 1 -> "Mono"
+        count == 2 -> "Stereo"
+        count == 6 -> "5.1"
+        count == 8 -> "7.1"
+        else -> "$count kanal"
+    }
+
+    private fun codecName(mime: String?): String? = when (mime) {
+        null -> null
+        "video/avc" -> "H.264"
+        "video/hevc" -> "H.265 (HEVC)"
+        "video/av01" -> "AV1"
+        "video/x-vnd.on2.vp9" -> "VP9"
+        "video/mpeg2" -> "MPEG-2"
+        "audio/mp4a-latm" -> "AAC"
+        "audio/ac3" -> "Dolby Digital (AC3)"
+        "audio/eac3" -> "Dolby Digital Plus (E-AC3)"
+        "audio/eac3-joc" -> "Dolby Atmos (E-AC3)"
+        "audio/vnd.dts", "audio/vnd.dts.hd" -> "DTS"
+        "audio/mpeg" -> "MP3"
+        "audio/opus" -> "Opus"
+        "audio/flac" -> "FLAC"
+        else -> mime.substringAfter('/')
+    }
+
+    private fun languageName(code: String?): String? {
+        if (code.isNullOrBlank() || code == "und") return null
+        val name = Locale.forLanguageTag(code).getDisplayLanguage(Locale.forLanguageTag("tr"))
+        return name.ifBlank { code }.replaceFirstChar { it.uppercase(Locale.forLanguageTag("tr")) }
     }
 
     private fun savePosition() {

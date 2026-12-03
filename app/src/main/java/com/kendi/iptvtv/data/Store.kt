@@ -75,6 +75,27 @@ class Store(context: Context) {
             prefs.edit().putString("liveFormat", value).apply()
         }
 
+    /** Altyazı tercihi: "tr_en" (Türkçe, yoksa İngilizce), "tr" (sadece Türkçe), "off" (kapalı) */
+    var subtitleMode: String
+        get() = prefs.getString("subtitleMode", "tr_en") ?: "tr_en"
+        set(value) {
+            prefs.edit().putString("subtitleMode", value).apply()
+        }
+
+    /** Ses dili tercihi: "orig" (dosyanın varsayılanı) veya "tr" (Türkçe öncelikli) */
+    var audioMode: String
+        get() = prefs.getString("audioMode", "orig") ?: "orig"
+        set(value) {
+            prefs.edit().putString("audioMode", value).apply()
+        }
+
+    /** Oynatıcıda elle seçilen son altyazı dili; sonraki bölümlerde önce bu denenir. */
+    var lastSubtitleLang: String?
+        get() = prefs.getString("lastSubtitleLang", null)
+        set(value) {
+            prefs.edit().putString("lastSubtitleLang", value).apply()
+        }
+
     // ---------- Favoriler ----------
     private val favs = MutableStateFlow(prefs.getStringSet("favorites", emptySet())?.toSet() ?: emptySet())
     val favorites: StateFlow<Set<String>> = favs
