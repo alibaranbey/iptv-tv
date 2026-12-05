@@ -72,6 +72,24 @@ class PlayerActivity : ComponentActivity() {
     private lateinit var playerView: PlayerView
     private lateinit var infoView: TextView
     private lateinit var statsView: TextView
+    private lateinit var hintView: TextView
+
+    // ---- İntroyu geç / Sonraki bölüm ----
+    private enum class Hint { NONE, INTRO, NEXT }
+    private var hint = Hint.NONE
+    private var introHintUntil = 0L        // intro ipucunun gizleneceği an (uptime)
+    private var nextCancelled = false      // kullanıcı bu bölümde geri sayımı iptal etti
+    private var countdownMs = 0L           // kalan geri sayım (yalnızca oynarken azalır)
+    private val TICK_MS = 500L
+    private val COUNTDOWN_MS = 10_000L
+    private val INTRO_WINDOW_MS = 5 * 60_000L
+
+    private val ticker = object : Runnable {
+        override fun run() {
+            tick()
+            handler.postDelayed(this, TICK_MS)
+        }
+    }
     private var bandwidthMeter: DefaultBandwidthMeter? = null
     private val refreshStats = object : Runnable {
         override fun run() {
@@ -137,9 +155,22 @@ class PlayerActivity : ComponentActivity() {
             ).apply { setMargins(48, 40, 48, 0) }
         }
         applySubtitleStyle()
+        hintView = TextView(this).apply {
+            textSize = 22f
+            setTextColor(Color.WHITE)
+            setBackgroundColor(0xE61E6BFF.toInt())
+            setPadding(40, 22, 40, 22)
+            visibility = View.GONE
+            layoutParams = FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                Gravity.BOTTOM or Gravity.END,
+            ).apply { setMargins(48, 0, 64, 150) }
+        }
         root.addView(playerView)
         root.addView(infoView)
         root.addView(statsView)
+        root.addView(hintView)
         setContentView(root)
     }
 
@@ -174,6 +205,8 @@ class PlayerActivity : ComponentActivity() {
         playerView.player = p
         player = p
         playCurrent()
+        handler.removeCallbacks(ticker)
+        handler.postDelayed(ticker, TICK_MS)
     }
 
     private fun releasePlayer() {
@@ -207,6 +240,15 @@ class PlayerActivity : ComponentActivity() {
         p.setMediaItem(builder.build(), startPos)
         p.prepare()
         p.playWhenReady = true
+
+        // Dizi bölümüyse ve başlardaysak "İntroyu geç" ipucunu 25 saniye göster
+        nextCancelled = false
+        countdownMs = COUNTDOWN_MS
+        setHint(Hint.NONE)
+        if (isEpisode(item) && startPos < INTRO_WINDOW_MS) {
+            introHintUntil = android.os.SystemClock.uptimeMillis() + 25_000
+            setHint(Hint.INTRO)
+        }
 
         playerView.setShowFastForwardButton(!item.isLive)
         playerView.setShowRewindButton(!item.isLive)
@@ -253,17 +295,35 @@ class PlayerActivity : ComponentActivity() {
                 return
             }
             item.resumeKey?.let { Graph.store.savePosition(it, 0) }
-            if (PlaybackQueue.index < PlaybackQueue.items.lastIndex) {
-                PlaybackQueue.index++
-                playCurrent()
-            } else {
+            if (!hasNext()) {
                 finish()
+            } else if (Graph.store.autoNext && !nextCancelled) {
+                goNext()
+            } else {
+                // Otomatik geçiş kapalı/iptal: kullanıcı OK ile geçebilir
+                setHint(Hint.NEXT)
+                hintView.text = "Sonraki bölüm  ▶     OK: oynat"
             }
         }
     }
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
         val item = current
+        if (hint != Hint.NONE && event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0 &&
+            !playerView.isControllerFullyVisible
+        ) {
+            when (event.keyCode) {
+                KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_NUMPAD_ENTER -> {
+                    if (hint == Hint.INTRO) skipIntro() else goNext()
+                    return true
+                }
+                KeyEvent.KEYCODE_BACK -> {
+                    if (hint == Hint.NEXT) nextCancelled = true
+                    setHint(Hint.NONE)
+                    return true
+                }
+            }
+        }
         if (item != null && event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) {
             when (event.keyCode) {
                 // Kumandada varsa: menü / altyazı / ses tuşları her zaman menüyü açar
@@ -297,6 +357,72 @@ class PlayerActivity : ComponentActivity() {
         return super.dispatchKeyEvent(event)
     }
 
+    private fun isEpisode(item: PlayItem) = !item.isLive && PlaybackQueue.items.size > 1
+
+    private fun hasNext() = PlaybackQueue.index < PlaybackQueue.items.lastIndex
+
+    private fun setHint(h: Hint) {
+        hint = h
+        when (h) {
+            Hint.NONE -> hintView.visibility = View.GONE
+            Hint.INTRO -> {
+                hintView.text = "İntroyu geç  ▶▶     OK"
+                hintView.visibility = View.VISIBLE
+            }
+            Hint.NEXT -> hintView.visibility = View.VISIBLE
+        }
+    }
+
+    private fun skipIntro() {
+        val p = player ?: return
+        val target = p.currentPosition + Graph.store.introSkipSec * 1000L
+        val d = p.duration
+        p.seekTo(if (d > 0) minOf(target, d - 5_000) else target)
+        setHint(Hint.NONE)
+    }
+
+    private fun goNext() {
+        if (!hasNext()) return
+        current?.resumeKey?.let { Graph.store.savePosition(it, 0) }
+        PlaybackQueue.index++
+        playCurrent()
+    }
+
+    /** Her yarım saniyede: intro ipucunun süresi ve bölüm sonu geri sayımı. */
+    private fun tick() {
+        val p = player ?: return
+        val item = current ?: return
+        if (!isEpisode(item)) return
+        val pos = p.currentPosition
+        val dur = p.duration
+
+        if (hint == Hint.INTRO &&
+            (android.os.SystemClock.uptimeMillis() > introHintUntil || pos > INTRO_WINDOW_MS)
+        ) {
+            setHint(Hint.NONE)
+        }
+
+        if (!hasNext() || nextCancelled || dur <= 0 || dur < 5 * 60_000L) return
+        val remaining = dur - pos
+        if (remaining > Graph.store.nextEpisodeSec * 1000L) {
+            if (hint == Hint.NEXT) setHint(Hint.NONE)   // kullanıcı geri sardıysa
+            countdownMs = COUNTDOWN_MS
+            return
+        }
+        if (Graph.store.autoNext) {
+            if (p.isPlaying) countdownMs -= TICK_MS
+            if (countdownMs <= 0) {
+                goNext()
+                return
+            }
+            val sec = ((countdownMs + 999) / 1000).toInt()
+            hintView.text = "Sonraki bölüm  ▶  $sec     OK: hemen geç · Geri: iptal"
+        } else {
+            hintView.text = "Sonraki bölüm  ▶     OK: oynat · Geri: kapat"
+        }
+        if (hint != Hint.NEXT) setHint(Hint.NEXT)
+    }
+
     /** Ses dili ve altyazı seçimi için büyük, kumandayla kolay kullanılan menü. */
     private fun showTrackDialog() {
         val p = player ?: return
@@ -316,6 +442,13 @@ class PlayerActivity : ComponentActivity() {
         }
 
         val groups = p.currentTracks.groups
+
+        val cur = current
+        if (cur != null && isEpisode(cur)) {
+            add("BÖLÜM", null)
+            add("     İntroyu geç (+${Graph.store.introSkipSec} sn)") { skipIntro() }
+            if (hasNext()) add("     Sonraki bölüme geç") { goNext() }
+        }
 
         // ---- Ses ----
         val audio = groups.filter { it.type == C.TRACK_TYPE_AUDIO }

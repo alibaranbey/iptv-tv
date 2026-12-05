@@ -89,6 +89,27 @@ class Store(context: Context) {
             prefs.edit().putString("subtitleSize", value).apply()
         }
 
+    /** Dizilerde "İntroyu geç" ile kaç saniye ileri atlanacağı */
+    var introSkipSec: Int
+        get() = prefs.getInt("introSkipSec", 90)
+        set(value) {
+            prefs.edit().putInt("introSkipSec", value).apply()
+        }
+
+    /** Bölüm sonunda geri sayımla sonraki bölüme otomatik geç */
+    var autoNext: Boolean
+        get() = prefs.getBoolean("autoNext", true)
+        set(value) {
+            prefs.edit().putBoolean("autoNext", value).apply()
+        }
+
+    /** Bölüm bitimine kaç saniye kala "Sonraki bölüm" gösterilsin */
+    var nextEpisodeSec: Int
+        get() = prefs.getInt("nextEpisodeSec", 60)
+        set(value) {
+            prefs.edit().putInt("nextEpisodeSec", value).apply()
+        }
+
     /** Ses dili tercihi: "orig" (dosyanın varsayılanı) veya "tr" (Türkçe öncelikli) */
     var audioMode: String
         get() = prefs.getString("audioMode", "orig") ?: "orig"

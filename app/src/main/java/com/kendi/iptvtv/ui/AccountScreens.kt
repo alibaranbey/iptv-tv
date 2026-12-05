@@ -418,6 +418,9 @@ fun SettingsScreen(nav: Nav) {
     var subtitle by remember { mutableStateOf(store.subtitleMode) }
     var audio by remember { mutableStateOf(store.audioMode) }
     var subSize by remember { mutableStateOf(store.subtitleSize) }
+    var introSec by remember { mutableStateOf(store.introSkipSec) }
+    var autoNext by remember { mutableStateOf(store.autoNext) }
+    var nextSec by remember { mutableStateOf(store.nextEpisodeSec) }
 
     fun setSubtitle(mode: String) {
         subtitle = mode
@@ -484,6 +487,43 @@ fun SettingsScreen(nav: Nav) {
         }
 
         Spacer(Modifier.height(32.dp))
+        Text("Dizi oynatma", fontWeight = FontWeight.SemiBold)
+        Text("İntroyu geç ile ne kadar ileri atlansın:", color = Muted)
+        Spacer(Modifier.height(12.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            listOf(60, 90, 120, 150).forEach { sec ->
+                TvButton("$sec sn", selected = introSec == sec) {
+                    introSec = sec
+                    store.introSkipSec = sec
+                }
+            }
+        }
+        Spacer(Modifier.height(16.dp))
+        Text("Bölüm sonunda sonraki bölüme otomatik geçiş:", color = Muted)
+        Spacer(Modifier.height(12.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            TvButton("Açık (10 sn geri sayım)", selected = autoNext) {
+                autoNext = true
+                store.autoNext = true
+            }
+            TvButton("Kapalı", selected = !autoNext) {
+                autoNext = false
+                store.autoNext = false
+            }
+        }
+        Spacer(Modifier.height(16.dp))
+        Text("\"Sonraki bölüm\" bitime kaç saniye kala çıksın:", color = Muted)
+        Spacer(Modifier.height(12.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            listOf(30, 60, 90, 120).forEach { sec ->
+                TvButton("$sec sn kala", selected = nextSec == sec) {
+                    nextSec = sec
+                    store.nextEpisodeSec = sec
+                }
+            }
+        }
+
+        Spacer(Modifier.height(32.dp))
         Text("Ses dili", fontWeight = FontWeight.SemiBold)
         Text("Dosyada birden fazla ses varsa hangisinin önce seçileceği.", color = Muted)
         Spacer(Modifier.height(12.dp))
@@ -516,6 +556,7 @@ fun SettingsScreen(nav: Nav) {
         Text("• Kanal veya filmde OK tuşunu basılı tutmak favorilere ekler/çıkarır.", color = Muted)
         Text("• Canlı yayında yukarı/aşağı veya CH+/CH− ile kanal değiştirilir.", color = Muted)
         Text("• Oynatıcıda OK ile kontroller ve sağ üstte görüntü/ses/altyazı bilgisi açılır.", color = Muted)
-        Text("• Altyazı ve ses dilini oynatırken kontrol çubuğundaki altyazı/ayarlar simgesinden değiştirebilirsiniz.", color = Muted)
+        Text("• Dizi/filmde kontroller kapalıyken ▼ (aşağı) tuşu: ses, altyazı, intro geçme ve sonraki bölüm menüsü.", color = Muted)
+        Text("• Bölüm başında sağ altta \"İntroyu geç\" çıkınca OK'a basın.", color = Muted)
     }
 }
