@@ -14,6 +14,7 @@ import android.view.WindowManager
 import android.widget.FrameLayout
 import android.widget.TextView
 import android.widget.Toast
+import android.app.AlertDialog
 import androidx.activity.ComponentActivity
 import androidx.annotation.OptIn
 import androidx.media3.common.C
@@ -23,7 +24,9 @@ import androidx.media3.common.MediaMetadata
 import androidx.media3.common.MimeTypes
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
+import androidx.media3.common.TrackSelectionOverride
 import androidx.media3.common.TrackSelectionParameters
+import androidx.media3.common.Tracks
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.DefaultHttpDataSource
@@ -102,6 +105,7 @@ class PlayerActivity : ComponentActivity() {
             setShowBuffering(PlayerView.SHOW_BUFFERING_ALWAYS)
             controllerShowTimeoutMs = 4000
             keepScreenOn = true
+            setShowSubtitleButton(true)
             // Kontroller açılınca sağ üstte görüntü/ses/altyazı bilgisini göster
             setControllerVisibilityListener(PlayerView.ControllerVisibilityListener { visibility ->
                 if (visibility == View.VISIBLE) showStats() else hideStats()
@@ -260,6 +264,19 @@ class PlayerActivity : ComponentActivity() {
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
         val item = current
+        if (item != null && event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) {
+            when (event.keyCode) {
+                // Kumandada varsa: menü / altyazı / ses tuşları her zaman menüyü açar
+                KeyEvent.KEYCODE_MENU, KeyEvent.KEYCODE_CAPTIONS,
+                KeyEvent.KEYCODE_MEDIA_AUDIO_TRACK, KeyEvent.KEYCODE_SETTINGS -> {
+                    showTrackDialog(); return true
+                }
+                // Dizi/filmde kontroller kapalıyken aşağı tuşu ses ve altyazı menüsünü açar
+                KeyEvent.KEYCODE_DPAD_DOWN -> if (!item.isLive && !playerView.isControllerFullyVisible) {
+                    showTrackDialog(); return true
+                }
+            }
+        }
         if (item != null && item.isLive && event.action == KeyEvent.ACTION_DOWN) {
             val controllerVisible = playerView.isControllerFullyVisible
             when (event.keyCode) {
@@ -278,6 +295,93 @@ class PlayerActivity : ComponentActivity() {
             }
         }
         return super.dispatchKeyEvent(event)
+    }
+
+    /** Ses dili ve altyazı seçimi için büyük, kumandayla kolay kullanılan menü. */
+    private fun showTrackDialog() {
+        val p = player ?: return
+        val labels = mutableListOf<String>()
+        val actions = mutableListOf<(() -> Unit)?>()
+
+        fun add(label: String, action: (() -> Unit)?) {
+            labels += label
+            actions += action
+        }
+
+        fun select(group: Tracks.Group, index: Int, type: Int) {
+            p.trackSelectionParameters = p.trackSelectionParameters.buildUpon()
+                .setTrackTypeDisabled(type, false)
+                .setOverrideForType(TrackSelectionOverride(group.mediaTrackGroup, index))
+                .build()
+        }
+
+        val groups = p.currentTracks.groups
+
+        // ---- Ses ----
+        val audio = groups.filter { it.type == C.TRACK_TYPE_AUDIO }
+        add("SES DİLİ", null)
+        var audioCount = 0
+        audio.forEachIndexed { gi, g ->
+            for (i in 0 until g.length) {
+                if (!g.isTrackSupported(i)) continue
+                val f = g.getTrackFormat(i)
+                val parts = mutableListOf<String>()
+                parts += f.label?.takeIf { it.isNotBlank() } ?: languageName(f.language) ?: "Ses ${gi + 1}"
+                languageName(f.language)?.let { if (it != parts[0]) parts += it }
+                codecName(f.sampleMimeType)?.let { parts += it }
+                channelsLabel(f.channelCount)?.let { parts += it }
+                val mark = if (g.isTrackSelected(i)) "✓  " else "     "
+                add(mark + parts.joinToString(" · ")) { select(g, i, C.TRACK_TYPE_AUDIO) }
+                audioCount++
+            }
+        }
+        if (audioCount == 0) add("     Bu içerikte ses seçeneği yok", null)
+
+        // ---- Altyazı ----
+        val text = groups.filter { it.type == C.TRACK_TYPE_TEXT }
+        val anySubSelected = text.any { it.isSelected }
+        add("ALTYAZI", null)
+        add((if (!anySubSelected) "✓  " else "     ") + "Kapalı") {
+            p.trackSelectionParameters = p.trackSelectionParameters.buildUpon()
+                .clearOverridesOfType(C.TRACK_TYPE_TEXT)
+                .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true)
+                .build()
+        }
+        var textCount = 0
+        text.forEachIndexed { gi, g ->
+            for (i in 0 until g.length) {
+                if (!g.isTrackSupported(i)) continue
+                val f = g.getTrackFormat(i)
+                val name = languageName(f.language)
+                val label = f.label?.takeIf { it.isNotBlank() }
+                val title = when {
+                    name != null && label != null && label != name -> "$name ($label)"
+                    name != null -> name
+                    label != null -> label
+                    else -> "Altyazı ${gi + 1}"
+                }
+                val mark = if (g.isTrackSelected(i)) "✓  " else "     "
+                add(mark + title) { select(g, i, C.TRACK_TYPE_TEXT) }
+                textCount++
+            }
+        }
+        if (textCount == 0) add("     Bu içerikte altyazı yok", null)
+
+        AlertDialog.Builder(this, android.R.style.Theme_Material_Dialog_Alert)
+            .setTitle("Ses ve Altyazı")
+            .setItems(labels.toTypedArray()) { dialog, which ->
+                val action = actions[which]
+                dialog.dismiss()
+                if (action != null) {
+                    action()
+                    Toast.makeText(this, labels[which].trim().removePrefix("✓").trim() + " seçildi", Toast.LENGTH_SHORT).show()
+                } else {
+                    // Başlık satırına basıldıysa menüyü yeniden aç
+                    handler.post { showTrackDialog() }
+                }
+            }
+            .setNegativeButton("Kapat", null)
+            .show()
     }
 
     /** Canlı yayında listedeki önceki/sonraki kanala geç. */
@@ -391,6 +495,7 @@ class PlayerActivity : ComponentActivity() {
             "Altyazı: ${selected ?: "Kapalı"}  (mevcut: ${available.distinct().joinToString(", ")})"
         }
 
+        if (current?.isLive == false) lines += "Ses ve altyazı seçimi: kontroller kapalıyken ▼ (aşağı) tuşu"
         bandwidthMeter?.bitrateEstimate?.takeIf { it > 0 }?.let {
             lines += "Bağlantı hızı: " + String.format(Locale.US, "%.1f Mbps", it / 1_000_000.0)
         }
