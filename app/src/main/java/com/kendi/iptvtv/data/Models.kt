@@ -89,3 +89,22 @@ const val CAT_ALL = "__all__"
 const val CAT_FAV = "__fav__"
 
 fun favKey(type: String, accountId: String, id: String) = "$type:$accountId:$id"
+
+/** "İzlemeye devam et" kaydı: film başına bir, dizi başına bir (son izlenen bölüm). */
+data class HistoryEntry(
+    val key: String,            // "movie:<hesap>:<id>" veya "series:<hesap>:<diziId>"
+    val accountId: String,
+    val kind: String,           // "movie" veya "series"
+    val id: String,             // film id veya dizi id
+    val title: String,          // film adı veya dizi adı
+    val image: String?,
+    val episodeId: String?,
+    val season: Int,
+    val episode: Int,
+    val episodeTitle: String?,
+    val url: String,
+    val resumeKey: String,
+    val positionMs: Long,
+    val durationMs: Long,
+    val updatedAt: Long,
+)

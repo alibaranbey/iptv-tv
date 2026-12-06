@@ -324,6 +324,7 @@ fun HomeScreen(nav: Nav) {
     Column(
         Modifier
             .fillMaxSize()
+            .verticalScroll(rememberScrollState())
             .padding(horizontal = 64.dp, vertical = 40.dp)
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -350,7 +351,7 @@ fun HomeScreen(nav: Nav) {
         Row(
             Modifier
                 .fillMaxWidth()
-                .height(260.dp),
+                .height(200.dp),
             horizontalArrangement = Arrangement.spacedBy(28.dp),
         ) {
             HomeTile(
@@ -376,7 +377,8 @@ fun HomeScreen(nav: Nav) {
                     .fillMaxHeight(),
             ) { nav.push(Screen.SeriesList) }
         }
-        Spacer(Modifier.height(32.dp))
+        Spacer(Modifier.height(24.dp))
+        ContinueWatchingRow(Modifier.padding(bottom = 24.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
             TvButton("Hesap değiştir") { nav.replaceAll(Screen.Accounts) }
             TvButton("Ayarlar") { nav.push(Screen.Settings) }

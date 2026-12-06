@@ -135,6 +135,73 @@ class Store(context: Context) {
         prefs.edit().putStringSet("favorites", HashSet(set)).apply()
     }
 
+    // ---------- İzlemeye devam et ----------
+    private val hist = MutableStateFlow(loadHistory())
+    val history: StateFlow<List<HistoryEntry>> = hist
+
+    fun upsertHistory(entry: HistoryEntry) {
+        val list = (listOf(entry) + hist.value.filter { it.key != entry.key }).take(40)
+        hist.value = list
+        writeHistory(list)
+    }
+
+    fun removeHistory(key: String) {
+        val list = hist.value.filter { it.key != key }
+        hist.value = list
+        writeHistory(list)
+    }
+
+    private fun loadHistory(): List<HistoryEntry> {
+        val arr = runCatching { JSONArray(prefs.getString("history", "[]") ?: "[]") }.getOrDefault(JSONArray())
+        val out = mutableListOf<HistoryEntry>()
+        for (i in 0 until arr.length()) {
+            val o = arr.optJSONObject(i) ?: continue
+            out += HistoryEntry(
+                key = o.optString("key"),
+                accountId = o.optString("accountId"),
+                kind = o.optString("kind"),
+                id = o.optString("id"),
+                title = o.optString("title"),
+                image = o.optString("image").takeIf { it.isNotBlank() },
+                episodeId = o.optString("episodeId").takeIf { it.isNotBlank() },
+                season = o.optInt("season"),
+                episode = o.optInt("episode"),
+                episodeTitle = o.optString("episodeTitle").takeIf { it.isNotBlank() },
+                url = o.optString("url"),
+                resumeKey = o.optString("resumeKey"),
+                positionMs = o.optLong("positionMs"),
+                durationMs = o.optLong("durationMs"),
+                updatedAt = o.optLong("updatedAt"),
+            )
+        }
+        return out
+    }
+
+    private fun writeHistory(list: List<HistoryEntry>) {
+        val arr = JSONArray()
+        list.forEach { e ->
+            arr.put(
+                JSONObject()
+                    .put("key", e.key)
+                    .put("accountId", e.accountId)
+                    .put("kind", e.kind)
+                    .put("id", e.id)
+                    .put("title", e.title)
+                    .put("image", e.image ?: "")
+                    .put("episodeId", e.episodeId ?: "")
+                    .put("season", e.season)
+                    .put("episode", e.episode)
+                    .put("episodeTitle", e.episodeTitle ?: "")
+                    .put("url", e.url)
+                    .put("resumeKey", e.resumeKey)
+                    .put("positionMs", e.positionMs)
+                    .put("durationMs", e.durationMs)
+                    .put("updatedAt", e.updatedAt)
+            )
+        }
+        prefs.edit().putString("history", arr.toString()).apply()
+    }
+
     // ---------- Kaldığın yer ----------
     fun position(key: String): Long = prefs.getLong("pos:$key", 0L)
 

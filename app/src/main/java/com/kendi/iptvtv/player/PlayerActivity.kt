@@ -39,6 +39,7 @@ import androidx.media3.ui.CaptionStyleCompat
 import androidx.media3.ui.PlayerView
 import androidx.media3.ui.SubtitleView
 import com.kendi.iptvtv.Graph
+import com.kendi.iptvtv.data.HistoryEntry
 import com.kendi.iptvtv.data.USER_AGENT
 import java.util.Locale
 import kotlin.math.roundToInt
@@ -50,6 +51,19 @@ data class PlayItem(
     val isLive: Boolean,
     val resumeKey: String? = null,
     val subtitle: String? = null,
+    val meta: WatchMeta? = null,
+)
+
+/** "İzlemeye devam et" listesi için film/dizi bilgisi. */
+data class WatchMeta(
+    val kind: String,              // "movie" veya "series"
+    val id: String,                // film id veya dizi id
+    val title: String,             // film adı veya dizi adı
+    val image: String?,
+    val episodeId: String? = null,
+    val season: Int = 0,
+    val episode: Int = 0,
+    val episodeTitle: String? = null,
 )
 
 /** Oynatıcıya liste aktarmak için (büyük listeleri Intent ile taşımamak adına). */
@@ -240,6 +254,8 @@ class PlayerActivity : ComponentActivity() {
         p.setMediaItem(builder.build(), startPos)
         p.prepare()
         p.playWhenReady = true
+
+        recordHistory(item, startPos, 0)
 
         // Dizi bölümüyse ve başlardaysak "İntroyu geç" ipucunu 25 saniye göster
         nextCancelled = false
@@ -687,9 +703,62 @@ class PlayerActivity : ComponentActivity() {
         if (item.isLive) return
         val duration = p.duration
         val pos = p.currentPosition
+        val finished = duration > 0 && pos > duration - 60_000
         when {
-            duration > 0 && pos > duration - 60_000 -> Graph.store.savePosition(key, 0)
-            pos > 10_000 -> Graph.store.savePosition(key, pos)
+            finished -> {
+                Graph.store.savePosition(key, 0)
+                onFinished(item)
+            }
+            pos > 10_000 -> {
+                Graph.store.savePosition(key, pos)
+                recordHistory(item, pos, duration)
+            }
+        }
+    }
+
+    private fun historyKey(m: WatchMeta, accountId: String) = "${m.kind}:$accountId:${m.id}"
+
+    /** "İzlemeye devam et" kaydını günceller. */
+    private fun recordHistory(item: PlayItem, positionMs: Long, durationMs: Long) {
+        val m = item.meta ?: return
+        val acc = Graph.repo.account?.id ?: return
+        val key = historyKey(m, acc)
+        val old = Graph.store.history.value.firstOrNull { it.key == key }
+        val dur = when {
+            durationMs > 0 -> durationMs
+            old != null && old.episodeId == m.episodeId -> old.durationMs
+            else -> 0L
+        }
+        Graph.store.upsertHistory(
+            HistoryEntry(
+                key = key,
+                accountId = acc,
+                kind = m.kind,
+                id = m.id,
+                title = m.title,
+                image = m.image,
+                episodeId = m.episodeId,
+                season = m.season,
+                episode = m.episode,
+                episodeTitle = m.episodeTitle,
+                url = item.url,
+                resumeKey = item.resumeKey ?: key,
+                positionMs = positionMs,
+                durationMs = dur,
+                updatedAt = System.currentTimeMillis(),
+            )
+        )
+    }
+
+    /** Film/bölüm bitti: film listeden çıkar; dizide sonraki bölüm varsa o gösterilir. */
+    private fun onFinished(item: PlayItem) {
+        val m = item.meta ?: return
+        val acc = Graph.repo.account?.id ?: return
+        val next = PlaybackQueue.items.getOrNull(PlaybackQueue.index + 1)
+        if (m.kind == "series" && next?.meta != null && current == item) {
+            recordHistory(next, 0, 0)
+        } else {
+            Graph.store.removeHistory(historyKey(m, acc))
         }
     }
 

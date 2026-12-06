@@ -53,6 +53,7 @@ import com.kendi.iptvtv.data.Series
 import com.kendi.iptvtv.data.SeriesInfo
 import com.kendi.iptvtv.data.favKey
 import com.kendi.iptvtv.player.PlayItem
+import com.kendi.iptvtv.player.WatchMeta
 import com.kendi.iptvtv.player.play
 
 /** Arka plan görseli + okunabilirlik için koyu geçiş. */
@@ -96,7 +97,15 @@ fun MovieDetailScreen(movie: Movie) {
     val firstFocus = rememberInitialFocus()
 
     fun playMovie() {
-        context.play(listOf(PlayItem(movie.name, movie.url, isLive = false, resumeKey = resumeKey)), 0)
+        context.play(
+            listOf(
+                PlayItem(
+                    movie.name, movie.url, isLive = false, resumeKey = resumeKey,
+                    meta = WatchMeta("movie", movie.id, movie.name, movie.poster),
+                )
+            ),
+            0,
+        )
     }
 
     Box(Modifier.fillMaxSize()) {
@@ -196,8 +205,13 @@ private fun SeriesDetailContent(series: Series, info: SeriesInfo) {
     val favs by store.favorites.collectAsState()
     val favK = favKey("series", accountId, series.id)
 
+    val historyList by store.history.collectAsState()
+    val resume = historyList.firstOrNull { it.key == "series:$accountId:${series.id}" }
+
     val seasons = remember(info) { info.seasons.keys.sorted() }
-    var season by rememberSaveable { mutableIntStateOf(seasons.firstOrNull() ?: 1) }
+    var season by rememberSaveable {
+        mutableIntStateOf(resume?.season?.takeIf { it in info.seasons } ?: seasons.firstOrNull() ?: 1)
+    }
     val episodes = info.seasons[season].orEmpty()
 
     // Oynatıcıdan dönünce "kaldığın yer" bilgilerini tazele
@@ -244,8 +258,25 @@ private fun SeriesDetailContent(series: Series, info: SeriesInfo) {
                         Text(it, maxLines = 4, overflow = TextOverflow.Ellipsis)
                     }
                     Spacer(Modifier.height(14.dp))
-                    TvButton(if (favK in favs) "★ Favorilerden çıkar" else "☆ Favorilere ekle") {
-                        store.toggleFavorite(favK)
+                    Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        val resumeEps = resume?.let { info.seasons[it.season] }
+                        val resumeIndex = resumeEps?.indexOfFirst { it.id == resume?.episodeId } ?: -1
+                        if (resume != null && resumeEps != null && resumeIndex >= 0) {
+                            val pos = if (resume.positionMs > 0) " (${formatPosition(resume.positionMs)})" else ""
+                            TvButton(
+                                "▶ Devam et: S${resume.season} B${resume.episode}$pos",
+                                modifier = Modifier.focusRequester(firstFocus),
+                            ) {
+                                season = resume.season
+                                context.play(
+                                    episodePlayItems(accountId, series, resumeEps),
+                                    resumeIndex,
+                                )
+                            }
+                        }
+                        TvButton(if (favK in favs) "★ Favorilerden çıkar" else "☆ Favorilere ekle") {
+                            store.toggleFavorite(favK)
+                        }
                     }
                 }
             }
@@ -261,7 +292,7 @@ private fun SeriesDetailContent(series: Series, info: SeriesInfo) {
                     items(seasons) { s ->
                         TvButton(
                             "Sezon $s",
-                            modifier = if (s == season) Modifier.focusRequester(firstFocus) else Modifier,
+                            modifier = if (s == season && resume == null) Modifier.focusRequester(firstFocus) else Modifier,
                             selected = s == season,
                         ) { season = s }
                     }
@@ -273,18 +304,7 @@ private fun SeriesDetailContent(series: Series, info: SeriesInfo) {
                 ) {
                     itemsIndexed(episodes) { index, ep ->
                         EpisodeRow(ep, positions[ep.id] ?: 0L) {
-                            context.play(
-                                episodes.map {
-                                    PlayItem(
-                                        title = it.title,
-                                        url = it.url,
-                                        isLive = false,
-                                        resumeKey = episodeKey(accountId, it),
-                                        subtitle = "S${it.season} B${it.episode}",
-                                    )
-                                },
-                                index,
-                            )
+                            context.play(episodePlayItems(accountId, series, episodes), index)
                         }
                     }
                 }
@@ -294,6 +314,28 @@ private fun SeriesDetailContent(series: Series, info: SeriesInfo) {
 }
 
 private fun episodeKey(accountId: String, ep: Episode) = "ep:$accountId:${ep.id}"
+
+/** Bir sezonun bölümlerini oynatıcı kuyruğuna çevirir (sonraki bölüm ve "izlemeye devam et" için). */
+fun episodePlayItems(accountId: String, series: Series, episodes: List<Episode>): List<PlayItem> =
+    episodes.map {
+        PlayItem(
+            title = it.title,
+            url = it.url,
+            isLive = false,
+            resumeKey = episodeKey(accountId, it),
+            subtitle = "S${it.season} B${it.episode}",
+            meta = WatchMeta(
+                kind = "series",
+                id = series.id,
+                title = series.name,
+                image = series.cover,
+                episodeId = it.id,
+                season = it.season,
+                episode = it.episode,
+                episodeTitle = it.title,
+            ),
+        )
+    }
 
 @Composable
 private fun EpisodeRow(ep: Episode, position: Long, onClick: () -> Unit) {
