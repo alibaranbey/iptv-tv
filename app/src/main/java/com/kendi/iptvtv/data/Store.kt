@@ -110,6 +110,13 @@ class Store(context: Context) {
             prefs.edit().putInt("nextEpisodeSec", value).apply()
         }
 
+    /** Ses uyumluluk modu: Dolby/DTS sesi TV'ye doğrudan aktarmak yerine uygulama içinde çözer */
+    var audioCompat: Boolean
+        get() = prefs.getBoolean("audioCompat", false)
+        set(value) {
+            prefs.edit().putBoolean("audioCompat", value).apply()
+        }
+
     /** Ses dili tercihi: "orig" (dosyanın varsayılanı) veya "tr" (Türkçe öncelikli) */
     var audioMode: String
         get() = prefs.getString("audioMode", "orig") ?: "orig"

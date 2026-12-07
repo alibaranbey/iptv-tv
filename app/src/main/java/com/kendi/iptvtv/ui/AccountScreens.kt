@@ -419,6 +419,7 @@ fun SettingsScreen(nav: Nav) {
     var format by remember { mutableStateOf(store.liveFormat) }
     var subtitle by remember { mutableStateOf(store.subtitleMode) }
     var audio by remember { mutableStateOf(store.audioMode) }
+    var audioCompat by remember { mutableStateOf(store.audioCompat) }
     var subSize by remember { mutableStateOf(store.subtitleSize) }
     var introSec by remember { mutableStateOf(store.introSkipSec) }
     var autoNext by remember { mutableStateOf(store.autoNext) }
@@ -535,6 +536,25 @@ fun SettingsScreen(nav: Nav) {
         }
 
         Spacer(Modifier.height(32.dp))
+        Text("Ses çıkışı", fontWeight = FontWeight.SemiBold)
+        Text(
+            "İleri-geri sarınca ses görüntüden kayıyorsa \"Uyumluluk modu\"nu deneyin. " +
+                "Bu modda Dolby/DTS ses TV'ye aktarılmadan uygulama içinde çözülür; bir dosyada ses gelmezse \"Otomatik\"e dönün.",
+            color = Muted,
+        )
+        Spacer(Modifier.height(12.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            TvButton("Otomatik", selected = !audioCompat) {
+                audioCompat = false
+                store.audioCompat = false
+            }
+            TvButton("Uyumluluk modu", selected = audioCompat) {
+                audioCompat = true
+                store.audioCompat = true
+            }
+        }
+
+        Spacer(Modifier.height(32.dp))
         Text("Veriler", fontWeight = FontWeight.SemiBold)
         Spacer(Modifier.height(12.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -560,5 +580,6 @@ fun SettingsScreen(nav: Nav) {
         Text("• Oynatıcıda OK ile kontroller ve sağ üstte görüntü/ses/altyazı bilgisi açılır.", color = Muted)
         Text("• Dizi/filmde kontroller kapalıyken ▼ (aşağı) tuşu: ses, altyazı, intro geçme ve sonraki bölüm menüsü.", color = Muted)
         Text("• Bölüm başında sağ altta \"İntroyu geç\" çıkınca OK'a basın.", color = Muted)
+        Text("• Dizi/filmde kontroller kapalıyken sağ/sol: 10 sn sar (basılı tutunca 30 sn adım).", color = Muted)
     }
 }

@@ -30,7 +30,12 @@ import androidx.media3.common.Tracks
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.DefaultHttpDataSource
+import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.DefaultRenderersFactory
+import androidx.media3.exoplayer.SeekParameters
+import androidx.media3.exoplayer.audio.AudioCapabilities
+import androidx.media3.exoplayer.audio.AudioSink
+import androidx.media3.exoplayer.audio.DefaultAudioSink
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.exoplayer.upstream.DefaultBandwidthMeter
@@ -87,6 +92,21 @@ class PlayerActivity : ComponentActivity() {
     private lateinit var infoView: TextView
     private lateinit var statsView: TextView
     private lateinit var hintView: TextView
+    private lateinit var seekView: TextView
+
+    // ---- Biriktirilmiş sarma (art arda basışlar tek sarmada uygulanır) ----
+    private var seekBase = -1L
+    private var pendingSeekMs = 0L
+    private val hideSeek = Runnable { seekView.visibility = View.GONE }
+    private val applySeek = Runnable {
+        val p = player
+        if (p != null && seekBase >= 0) {
+            p.seekTo(clampSeek(seekBase + pendingSeekMs, p.duration))
+        }
+        seekBase = -1L
+        pendingSeekMs = 0L
+        handler.postDelayed(hideSeek, 1_200)
+    }
 
     // ---- İntroyu geç / Sonraki bölüm ----
     private enum class Hint { NONE, INTRO, NEXT }
@@ -184,7 +204,20 @@ class PlayerActivity : ComponentActivity() {
         root.addView(playerView)
         root.addView(infoView)
         root.addView(statsView)
+        seekView = TextView(this).apply {
+            textSize = 26f
+            setTextColor(Color.WHITE)
+            setBackgroundColor(0xCC000000.toInt())
+            setPadding(44, 22, 44, 22)
+            visibility = View.GONE
+            layoutParams = FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                Gravity.CENTER,
+            )
+        }
         root.addView(hintView)
+        root.addView(seekView)
         setContentView(root)
     }
 
@@ -206,14 +239,24 @@ class PlayerActivity : ComponentActivity() {
             .setConnectTimeoutMs(20_000)
             .setReadTimeoutMs(30_000)
         val mediaSourceFactory = DefaultMediaSourceFactory(DefaultDataSource.Factory(this, httpFactory))
-        val renderers = DefaultRenderersFactory(this).setEnableDecoderFallback(true)
+        val renderers = buildRenderersFactory().setEnableDecoderFallback(true)
         val meter = DefaultBandwidthMeter.Builder(this).build()
         bandwidthMeter = meter
+
+        // Son 30 saniyeyi bellekte tut: kısa geri sarmalar internetten yeniden indirmeden anında olur
+        val loadControl = DefaultLoadControl.Builder()
+            .setBackBuffer(30_000, true)
+            .build()
 
         val p = ExoPlayer.Builder(this, renderers)
             .setMediaSourceFactory(mediaSourceFactory)
             .setBandwidthMeter(meter)
+            .setLoadControl(loadControl)
+            .setSeekBackIncrementMs(10_000)
+            .setSeekForwardIncrementMs(10_000)
             .build()
+        // Sararken en yakın anahtar kareye git: donma olmaz, ses ve görüntü aynı noktadan başlar
+        p.setSeekParameters(SeekParameters.CLOSEST_SYNC)
         p.trackSelectionParameters = trackPreferences(p.trackSelectionParameters)
         p.addListener(listener)
         playerView.player = p
@@ -223,8 +266,47 @@ class PlayerActivity : ComponentActivity() {
         handler.postDelayed(ticker, TICK_MS)
     }
 
+    /** Ses uyumluluk modunda Dolby/DTS aktarımı kapatılır; ses cihazın kendi çözücüsüyle PCM'e çevrilir. */
+    @Suppress("DEPRECATION")
+    private fun buildRenderersFactory(): DefaultRenderersFactory {
+        if (!Graph.store.audioCompat) return DefaultRenderersFactory(this)
+        return object : DefaultRenderersFactory(this) {
+            override fun buildAudioSink(
+                context: android.content.Context,
+                enableFloatOutput: Boolean,
+                enableAudioTrackPlaybackParams: Boolean,
+            ): AudioSink = DefaultAudioSink.Builder()
+                .setAudioCapabilities(AudioCapabilities.DEFAULT_AUDIO_CAPABILITIES)
+                .setEnableFloatOutput(enableFloatOutput)
+                .setEnableAudioTrackPlaybackParams(enableAudioTrackPlaybackParams)
+                .build()
+        }
+    }
+
+    private fun clampSeek(target: Long, duration: Long): Long =
+        if (duration > 0) target.coerceIn(0L, (duration - 3_000).coerceAtLeast(0L)) else target.coerceAtLeast(0L)
+
+    /** Sarma isteğini biriktirir; son basıştan 650 ms sonra tek seferde sarar. */
+    private fun queueSeek(delta: Long) {
+        val p = player ?: return
+        if (seekBase < 0) seekBase = p.currentPosition
+        pendingSeekMs += delta
+        val d = p.duration
+        val target = clampSeek(seekBase + pendingSeekMs, d)
+        val sign = if (pendingSeekMs >= 0) "⏩  +" else "⏪  −"
+        val total = if (d > 0) " / ${formatMs(d)}" else ""
+        seekView.text = "$sign${kotlin.math.abs(pendingSeekMs) / 1000} sn     ${formatMs(target)}$total"
+        seekView.visibility = View.VISIBLE
+        handler.removeCallbacks(hideSeek)
+        handler.removeCallbacks(applySeek)
+        handler.postDelayed(applySeek, 650)
+        if (playerView.isControllerFullyVisible) playerView.showController()
+    }
+
     private fun releasePlayer() {
         handler.removeCallbacksAndMessages(null)
+        seekBase = -1L
+        pendingSeekMs = 0L
         player?.let {
             it.removeListener(listener)
             it.release()
@@ -325,6 +407,36 @@ class PlayerActivity : ComponentActivity() {
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
         val item = current
+        // Dizi/film: sağ-sol ve ileri-geri tuşları birikimli sarar (basılı tutunca 30 sn adım)
+        if (item != null && !item.isLive && event.action == KeyEvent.ACTION_DOWN) {
+            val controllerVisible = playerView.isControllerFullyVisible
+            val step = if (event.repeatCount > 0) 30_000L else 10_000L
+            when (event.keyCode) {
+                KeyEvent.KEYCODE_MEDIA_FAST_FORWARD -> {
+                    queueSeek(step); return true
+                }
+                KeyEvent.KEYCODE_MEDIA_REWIND -> {
+                    queueSeek(-step); return true
+                }
+                KeyEvent.KEYCODE_DPAD_RIGHT -> if (!controllerVisible) {
+                    queueSeek(step); return true
+                }
+                KeyEvent.KEYCODE_DPAD_LEFT -> if (!controllerVisible) {
+                    queueSeek(-step); return true
+                }
+                KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER -> if (controllerVisible) {
+                    // Kontrol çubuğundaki ileri/geri düğmeleri de birikimli sarsın
+                    when (currentFocus?.id) {
+                        androidx.media3.ui.R.id.exo_ffwd, androidx.media3.ui.R.id.exo_ffwd_with_amount -> {
+                            if (event.repeatCount == 0) queueSeek(10_000); return true
+                        }
+                        androidx.media3.ui.R.id.exo_rew, androidx.media3.ui.R.id.exo_rew_with_amount -> {
+                            if (event.repeatCount == 0) queueSeek(-10_000); return true
+                        }
+                    }
+                }
+            }
+        }
         if (hint != Hint.NONE && event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0 &&
             !playerView.isControllerFullyVisible
         ) {
