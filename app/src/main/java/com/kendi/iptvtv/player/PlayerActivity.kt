@@ -46,6 +46,14 @@ import androidx.media3.ui.SubtitleView
 import com.kendi.iptvtv.Graph
 import com.kendi.iptvtv.data.HistoryEntry
 import com.kendi.iptvtv.data.USER_AGENT
+import com.kendi.iptvtv.ui.friendly
+import android.content.ActivityNotFoundException
+import android.net.Uri
+import androidx.lifecycle.lifecycleScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import okhttp3.Request
 import java.util.Locale
 import kotlin.math.roundToInt
 
@@ -362,7 +370,10 @@ class PlayerActivity : ComponentActivity() {
                 p.prepare()
                 return
             }
-            if (retries < 3) {
+            // Dosya türü/içerik hatası tekrar denemeyle düzelmez: hemen nedenini göster
+            val parsingError = error.errorCode in
+                PlaybackException.ERROR_CODE_PARSING_CONTAINER_MALFORMED..PlaybackException.ERROR_CODE_PARSING_MANIFEST_UNSUPPORTED
+            if (!(parsingError && !item.isLive) && retries < 3) {
                 retries++
                 handler.postDelayed({
                     player?.let {
@@ -372,7 +383,7 @@ class PlayerActivity : ComponentActivity() {
                 }, 1_500L * retries)
                 return
             }
-            toast("Oynatılamadı: ${error.errorCodeName}")
+            diagnoseAndShow(error, item)
         }
 
         override fun onTrackSelectionParametersChanged(parameters: TrackSelectionParameters) {
@@ -643,6 +654,137 @@ class PlayerActivity : ComponentActivity() {
             }
             .setNegativeButton("Kapat", null)
             .show()
+    }
+
+    // ---------------- Hata teşhisi ----------------
+
+    private var errorDialog: AlertDialog? = null
+
+    /** Sunucunun bu adreste gerçekte ne gönderdiğine bakar ve anlaşılır bir mesaj gösterir. */
+    private fun diagnoseAndShow(error: PlaybackException, item: PlayItem) {
+        if (errorDialog?.isShowing == true) return
+        lifecycleScope.launch {
+            val diagnosis = withContext(Dispatchers.IO) {
+                try {
+                    probeUrl(item.url)
+                } catch (e: Exception) {
+                    "Sunucuya ulaşılamadı: ${e.friendly()}"
+                }
+            }
+            if (isFinishing || isDestroyed) return@launch
+            showErrorDialog(error, diagnosis, item)
+        }
+    }
+
+    private fun probeUrl(url: String): String {
+        val req = Request.Builder()
+            .url(url)
+            .header("User-Agent", USER_AGENT)
+            .header("Range", "bytes=0-4095")
+            .build()
+        Graph.repo.http.newCall(req).execute().use { r ->
+            val code = r.code
+            when {
+                code == 401 || code == 403 ->
+                    return "Sunucu erişimi reddetti (HTTP $code). Bu genellikle aynı anda izleme sınırı dolduğunda " +
+                        "(başka bir cihazda yayın açıkken) ya da abonelikte bir sorun olduğunda olur."
+                code == 404 -> return "Dosya sunucuda bulunamadı (HTTP 404). Sağlayıcı bu içeriği kaldırmış olabilir."
+                code == 429 || code == 509 -> return "Sunucu çok fazla istek/bağlantı olduğunu bildirdi (HTTP $code). Birkaç dakika sonra deneyin."
+                code >= 400 -> return "Sunucu hata döndürdü (HTTP $code)."
+            }
+            val ctype = r.header("Content-Type").orEmpty()
+            val total = r.header("Content-Range")?.substringAfter('/')?.toLongOrNull()
+                ?: r.header("Content-Length")?.toLongOrNull() ?: -1L
+            val head = ByteArray(4096)
+            var n = 0
+            r.body?.byteStream()?.use { input ->
+                while (n < head.size) {
+                    val read = input.read(head, n, head.size - n)
+                    if (read < 0) break
+                    n += read
+                }
+            }
+            val b = head.copyOf(n)
+
+            fun startsWith(vararg sig: Int, offset: Int = 0): Boolean =
+                b.size >= offset + sig.size && sig.indices.all { (b[offset + it].toInt() and 0xFF) == sig[it] }
+
+            val format = when {
+                startsWith(0x1A, 0x45, 0xDF, 0xA3) -> "MKV/WebM" to true
+                startsWith(0x66, 0x74, 0x79, 0x70, offset = 4) -> "MP4" to true
+                startsWith(0x52, 0x49, 0x46, 0x46) && startsWith(0x41, 0x56, 0x49, offset = 8) -> "AVI" to true
+                b.isNotEmpty() && (b[0].toInt() and 0xFF) == 0x47 && (b.size < 189 || (b[188].toInt() and 0xFF) == 0x47) -> "MPEG-TS" to true
+                startsWith(0x46, 0x4C, 0x56) -> "FLV" to true
+                startsWith(0x00, 0x00, 0x01, 0xBA) -> "MPEG-PS (VOB/MPG)" to true
+                startsWith(0x30, 0x26, 0xB2, 0x75) -> "WMV/ASF" to false
+                startsWith(0x2E, 0x52, 0x4D, 0x46) -> "RealMedia (RM/RMVB)" to false
+                else -> null
+            }
+            if (format != null) {
+                return if (format.second) {
+                    "Dosya ${format.first} türünde; bu tür destekleniyor ama içerik açılamadı. " +
+                        "Dosya bozuk ya da yarım yüklenmiş olabilir. VLC'de açmayı deneyin."
+                } else {
+                    "Dosya ${format.first} türünde. Uygulamanın oynatıcısı bu eski türü desteklemiyor; VLC'de açabilirsiniz."
+                }
+            }
+
+            val printable = b.count { val c = it.toInt() and 0xFF; c == 9 || c == 10 || c == 13 || c in 32..126 || c >= 0xC0 }
+            val looksText = ctype.startsWith("text") || ctype.contains("json") || ctype.contains("html") ||
+                (b.isNotEmpty() && printable > b.size * 0.9)
+            if (looksText) {
+                val snippet = String(b, Charsets.UTF_8)
+                    .replace(Regex("<[^>]*>"), " ")
+                    .replace(Regex("\\s+"), " ")
+                    .trim()
+                    .take(180)
+                return if (snippet.isBlank()) {
+                    "Sunucu video yerine boş bir yanıt gönderdi. Bağlantı sınırı dolmuş ya da dosya sunucuda eksik olabilir."
+                } else {
+                    "Sunucu video yerine şu yazıyı gönderdi:\n\"$snippet\"\n\n" +
+                        "Bu genellikle bağlantı sınırının dolduğu, hesabın askıya alındığı ya da dosyanın sunucuda olmadığı anlamına gelir."
+                }
+            }
+            if (total in 0L..20_000L) {
+                return "Sunucu yalnızca $total baytlık bir yanıt gönderdi; bu bir video değil. " +
+                    "Bağlantı sınırı dolmuş ya da dosya sunucuda eksik olabilir."
+            }
+            return "Dosyanın türü tanınamadı (sunucunun bildirdiği tür: ${ctype.ifBlank { "yok" }}). VLC'de açmayı deneyin."
+        }
+    }
+
+    private fun showErrorDialog(error: PlaybackException, diagnosis: String, item: PlayItem) {
+        errorDialog = AlertDialog.Builder(this, android.R.style.Theme_Material_Dialog_Alert)
+            .setTitle("Oynatılamadı")
+            .setMessage("$diagnosis\n\nHata kodu: ${error.errorCodeName}")
+            .setPositiveButton("VLC'de aç") { _, _ -> openExternal(item) }
+            .setNeutralButton("Tekrar dene") { _, _ ->
+                retries = 0
+                playCurrent()
+            }
+            .setNegativeButton("Kapat") { _, _ -> finish() }
+            .setOnCancelListener { finish() }
+            .show()
+    }
+
+    /** İçeriği VLC'de (yoksa başka bir video oynatıcıda) açar. */
+    private fun openExternal(item: PlayItem) {
+        val uri = Uri.parse(item.url)
+        val vlc = Intent(Intent.ACTION_VIEW)
+            .setDataAndType(uri, "video/*")
+            .setPackage("org.videolan.vlc")
+            .putExtra("title", item.title)
+        try {
+            startActivity(vlc)
+            return
+        } catch (e: ActivityNotFoundException) {
+            // VLC yok: sistemdeki başka bir oynatıcıyı dene
+        }
+        try {
+            startActivity(Intent.createChooser(Intent(Intent.ACTION_VIEW).setDataAndType(uri, "video/*"), "Şununla aç"))
+        } catch (e: ActivityNotFoundException) {
+            toast("VLC bulunamadı. Google Play'den \"VLC for Android\" uygulamasını kurun.")
+        }
     }
 
     /** Canlı yayında listedeki önceki/sonraki kanala geç. */
