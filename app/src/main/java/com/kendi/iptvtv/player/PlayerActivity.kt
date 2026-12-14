@@ -27,6 +27,8 @@ import androidx.media3.common.Player
 import androidx.media3.common.TrackSelectionOverride
 import androidx.media3.common.TrackSelectionParameters
 import androidx.media3.common.Tracks
+import androidx.media3.common.text.Cue
+import androidx.media3.common.text.CueGroup
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.DefaultHttpDataSource
@@ -101,6 +103,9 @@ class PlayerActivity : ComponentActivity() {
     private lateinit var statsView: TextView
     private lateinit var hintView: TextView
     private lateinit var seekView: TextView
+
+    /** Kendi altyazı katmanımız: tüm ekranı kaplar, böylece boyut videonun en-boy oranından etkilenmez. */
+    private lateinit var subtitleOverlay: SubtitleView
 
     // ---- Biriktirilmiş sarma (art arda basışlar tek sarmada uygulanır) ----
     private var seekBase = -1L
@@ -196,6 +201,14 @@ class PlayerActivity : ComponentActivity() {
                 Gravity.TOP or Gravity.END,
             ).apply { setMargins(48, 40, 48, 0) }
         }
+        subtitleOverlay = SubtitleView(this).apply {
+            layoutParams = FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT,
+            )
+        }
+        // Oynatıcının kendi altyazı alanı video karesinin içinde kalıyor; onu gizleyip kendimizinkini kullanıyoruz
+        playerView.subtitleView?.visibility = View.GONE
         applySubtitleStyle()
         hintView = TextView(this).apply {
             textSize = 22f
@@ -210,6 +223,7 @@ class PlayerActivity : ComponentActivity() {
             ).apply { setMargins(48, 0, 64, 150) }
         }
         root.addView(playerView)
+        root.addView(subtitleOverlay)
         root.addView(infoView)
         root.addView(statsView)
         seekView = TextView(this).apply {
@@ -341,6 +355,7 @@ class PlayerActivity : ComponentActivity() {
             if (startPos > 5_000) toast("Kaldığınız yerden devam ediliyor (${formatMs(startPos)})")
         }
 
+        subtitleOverlay.setCues(emptyList())
         p.setMediaItem(builder.build(), startPos)
         p.prepare()
         p.playWhenReady = true
@@ -384,6 +399,11 @@ class PlayerActivity : ComponentActivity() {
                 return
             }
             diagnoseAndShow(error, item)
+        }
+
+        override fun onCues(cueGroup: CueGroup) {
+            val scale = bitmapSubtitleScale
+            subtitleOverlay.setCues(cueGroup.cues.map { scaleBitmapCue(it, scale) })
         }
 
         override fun onTrackSelectionParametersChanged(parameters: TrackSelectionParameters) {
@@ -805,7 +825,7 @@ class PlayerActivity : ComponentActivity() {
 
     /** Altyazı: arka plansız beyaz yazı, okunabilirlik için ince siyah kenarlık. */
     private fun applySubtitleStyle() {
-        val sv = playerView.subtitleView ?: return
+        val sv = subtitleOverlay
         sv.setApplyEmbeddedStyles(false)     // dosyanın kendi renk/arka plan ayarlarını yok say
         sv.setApplyEmbeddedFontSizes(false)  // boyutu ayarlardaki seçim belirlesin
         sv.setStyle(
@@ -825,6 +845,34 @@ class PlayerActivity : ComponentActivity() {
             else -> SubtitleView.DEFAULT_TEXT_SIZE_FRACTION
         }
         sv.setFractionalTextSize(fraction)
+        sv.setBottomPaddingFraction(0.07f)
+        bitmapSubtitleScale = fraction / SubtitleView.DEFAULT_TEXT_SIZE_FRACTION
+    }
+
+    /** Resim altyazılar (PGS/VobSub/DVB) için büyütme oranı: Ayarlar'daki boyutla aynı oranda. */
+    private var bitmapSubtitleScale = 1f
+
+    /** Resim altyazıyı alt-orta noktası sabit kalacak şekilde ölçekler. */
+    private fun scaleBitmapCue(c: Cue, f: Float): Cue {
+        if (c.bitmap == null || f == 1f) return c
+        val b = c.buildUpon()
+        if (c.size != Cue.DIMEN_UNSET) {
+            val newSize = (c.size * f).coerceAtMost(1f)
+            b.setSize(newSize)
+            if (c.position != Cue.DIMEN_UNSET && c.positionAnchor == Cue.ANCHOR_TYPE_START) {
+                b.setPosition((c.position - (newSize - c.size) / 2f).coerceIn(0f, 1f - newSize))
+            }
+        }
+        if (c.bitmapHeight != Cue.DIMEN_UNSET) {
+            val newHeight = (c.bitmapHeight * f).coerceAtMost(1f)
+            b.setBitmapHeight(newHeight)
+            if (c.line != Cue.DIMEN_UNSET && c.lineType == Cue.LINE_TYPE_FRACTION &&
+                c.lineAnchor == Cue.ANCHOR_TYPE_START
+            ) {
+                b.setLine((c.line - (newHeight - c.bitmapHeight)).coerceIn(0f, 1f - newHeight), Cue.LINE_TYPE_FRACTION)
+            }
+        }
+        return b.build()
     }
 
     /** Ayarlardaki altyazı ve ses dili tercihlerini oynatıcıya uygular. */
@@ -887,9 +935,15 @@ class PlayerActivity : ComponentActivity() {
         val available = mutableListOf<String>()
         for (g in textGroups) {
             for (i in 0 until g.length) {
-                val name = languageName(g.getTrackFormat(i).language) ?: "Bilinmiyor"
+                val f = g.getTrackFormat(i)
+                val name = languageName(f.language) ?: "Bilinmiyor"
                 available += name
-                if (g.isTrackSelected(i)) selected = name
+                if (g.isTrackSelected(i)) {
+                    // Media3, altyazıyı ayrıştırınca türü "x-media3-cues" yapar; asıl tür "codecs" alanında kalır
+                    val mime = if (f.sampleMimeType == "application/x-media3-cues") f.codecs else f.sampleMimeType
+                    val type = codecName(mime)
+                    selected = if (type != null) "$name ($type)" else name
+                }
             }
         }
         lines += if (available.isEmpty()) {
@@ -941,6 +995,16 @@ class PlayerActivity : ComponentActivity() {
         "audio/mpeg" -> "MP3"
         "audio/opus" -> "Opus"
         "audio/flac" -> "FLAC"
+        "application/x-subrip" -> "SRT"
+        "text/x-ssa" -> "ASS/SSA"
+        "text/vtt" -> "WebVTT"
+        "application/ttml+xml" -> "TTML"
+        "application/x-quicktime-tx3g" -> "TX3G"
+        "application/pgs" -> "PGS, resim"
+        "application/vobsub" -> "VobSub, resim"
+        "application/dvbsubs" -> "DVB, resim"
+        "application/cea-608", "application/cea-708" -> "CEA"
+        "application/x-media3-cues" -> "metin"
         else -> mime.substringAfter('/')
     }
 
