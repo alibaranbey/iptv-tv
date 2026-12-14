@@ -103,6 +103,23 @@ class Store(context: Context) {
             prefs.edit().putBoolean("autoNext", value).apply()
         }
 
+    /** Bölüm başında "İntroyu geç" kutusu gösterilsin mi (kapalıyken ▼ menüsünde yine var) */
+    var introHint: Boolean
+        get() = prefs.getBoolean("introHint", true)
+        set(value) {
+            prefs.edit().putBoolean("introHint", value).apply()
+        }
+
+    /**
+     * Sonraki bölüm davranışı: "auto" (geri sayımla otomatik geç), "button" (sadece düğme), "off" (hiç gösterme).
+     * Eski "autoNext" ayarından geçiş: açıksa auto, kapalıysa button.
+     */
+    var nextMode: String
+        get() = prefs.getString("nextMode", null) ?: if (autoNext) "auto" else "button"
+        set(value) {
+            prefs.edit().putString("nextMode", value).apply()
+        }
+
     /** Bölüm bitimine kaç saniye kala "Sonraki bölüm" gösterilsin */
     var nextEpisodeSec: Int
         get() = prefs.getInt("nextEpisodeSec", 60)

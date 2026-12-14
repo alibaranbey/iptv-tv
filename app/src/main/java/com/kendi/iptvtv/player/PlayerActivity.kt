@@ -366,7 +366,7 @@ class PlayerActivity : ComponentActivity() {
         nextCancelled = false
         countdownMs = COUNTDOWN_MS
         setHint(Hint.NONE)
-        if (isEpisode(item) && startPos < INTRO_WINDOW_MS) {
+        if (isEpisode(item) && startPos < INTRO_WINDOW_MS && Graph.store.introHint) {
             introHintUntil = android.os.SystemClock.uptimeMillis() + 25_000
             setHint(Hint.INTRO)
         }
@@ -424,9 +424,10 @@ class PlayerActivity : ComponentActivity() {
                 return
             }
             item.resumeKey?.let { Graph.store.savePosition(it, 0) }
-            if (!hasNext()) {
+            val mode = Graph.store.nextMode
+            if (!hasNext() || mode == "off") {
                 finish()
-            } else if (Graph.store.autoNext && !nextCancelled) {
+            } else if (mode == "auto" && !nextCancelled) {
                 goNext()
             } else {
                 // Otomatik geçiş kapalı/iptal: kullanıcı OK ile geçebilir
@@ -561,6 +562,11 @@ class PlayerActivity : ComponentActivity() {
             setHint(Hint.NONE)
         }
 
+        val mode = Graph.store.nextMode
+        if (mode == "off") {
+            if (hint == Hint.NEXT) setHint(Hint.NONE)
+            return
+        }
         if (!hasNext() || nextCancelled || dur <= 0 || dur < 5 * 60_000L) return
         val remaining = dur - pos
         if (remaining > Graph.store.nextEpisodeSec * 1000L) {
@@ -568,7 +574,7 @@ class PlayerActivity : ComponentActivity() {
             countdownMs = COUNTDOWN_MS
             return
         }
-        if (Graph.store.autoNext) {
+        if (mode == "auto") {
             if (p.isPlaying) countdownMs -= TICK_MS
             if (countdownMs <= 0) {
                 goNext()

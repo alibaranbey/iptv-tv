@@ -422,7 +422,8 @@ fun SettingsScreen(nav: Nav) {
     var audioCompat by remember { mutableStateOf(store.audioCompat) }
     var subSize by remember { mutableStateOf(store.subtitleSize) }
     var introSec by remember { mutableStateOf(store.introSkipSec) }
-    var autoNext by remember { mutableStateOf(store.autoNext) }
+    var nextMode by remember { mutableStateOf(store.nextMode) }
+    var introHint by remember { mutableStateOf(store.introHint) }
     var nextSec by remember { mutableStateOf(store.nextEpisodeSec) }
 
     fun setSubtitle(mode: String) {
@@ -491,6 +492,19 @@ fun SettingsScreen(nav: Nav) {
 
         Spacer(Modifier.height(32.dp))
         Text("Dizi oynatma", fontWeight = FontWeight.SemiBold)
+        Text("Bölüm başında \"İntroyu geç\" kutusu:", color = Muted)
+        Spacer(Modifier.height(12.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            TvButton("Göster", selected = introHint) {
+                introHint = true
+                store.introHint = true
+            }
+            TvButton("Gizle (▼ menüsünde kalır)", selected = !introHint) {
+                introHint = false
+                store.introHint = false
+            }
+        }
+        Spacer(Modifier.height(16.dp))
         Text("İntroyu geç ile ne kadar ileri atlansın:", color = Muted)
         Spacer(Modifier.height(12.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -502,16 +516,18 @@ fun SettingsScreen(nav: Nav) {
             }
         }
         Spacer(Modifier.height(16.dp))
-        Text("Bölüm sonunda sonraki bölüme otomatik geçiş:", color = Muted)
+        Text("Bölüm sonunda \"Sonraki bölüm\":", color = Muted)
         Spacer(Modifier.height(12.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            TvButton("Açık (10 sn geri sayım)", selected = autoNext) {
-                autoNext = true
-                store.autoNext = true
-            }
-            TvButton("Kapalı", selected = !autoNext) {
-                autoNext = false
-                store.autoNext = false
+            listOf(
+                "auto" to "Otomatik geç (10 sn geri sayım)",
+                "button" to "Sadece düğme göster",
+                "off" to "Kapalı",
+            ).forEach { (key, label) ->
+                TvButton(label, selected = nextMode == key) {
+                    nextMode = key
+                    store.nextMode = key
+                }
             }
         }
         Spacer(Modifier.height(16.dp))
