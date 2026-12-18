@@ -101,7 +101,7 @@ class PlayerActivity : ComponentActivity() {
     private lateinit var playerView: PlayerView
     private lateinit var infoView: TextView
     private lateinit var statsView: TextView
-    private lateinit var hintView: TextView
+    private lateinit var hintView: SkipHintView
     private lateinit var seekView: TextView
 
     /** Ses kanalı değişince görüntü donmasın diye bulunulan noktaya yeniden konumlan. */
@@ -221,17 +221,13 @@ class PlayerActivity : ComponentActivity() {
         // Oynatıcının kendi altyazı alanı video karesinin içinde kalıyor; onu gizleyip kendimizinkini kullanıyoruz
         playerView.subtitleView?.visibility = View.GONE
         applySubtitleStyle()
-        hintView = TextView(this).apply {
-            textSize = 22f
-            setTextColor(Color.WHITE)
-            setBackgroundColor(0xE61E6BFF.toInt())
-            setPadding(40, 22, 40, 22)
-            visibility = View.GONE
+        hintView = SkipHintView(this).apply {
+            val d = resources.displayMetrics.density
             layoutParams = FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT,
                 Gravity.BOTTOM or Gravity.END,
-            ).apply { setMargins(48, 0, 64, 150) }
+            ).apply { setMargins(0, 0, (40 * d).toInt(), (84 * d).toInt()) }
         }
         root.addView(playerView)
         root.addView(subtitleOverlay)
@@ -452,7 +448,7 @@ class PlayerActivity : ComponentActivity() {
             } else {
                 // Otomatik geçiş kapalı/iptal: kullanıcı OK ile geçebilir
                 setHint(Hint.NEXT)
-                hintView.text = "Sonraki bölüm  ▶     OK: oynat"
+                showNextCard(null, 0f)
             }
         }
     }
@@ -544,13 +540,17 @@ class PlayerActivity : ComponentActivity() {
     private fun setHint(h: Hint) {
         hint = h
         when (h) {
-            Hint.NONE -> hintView.visibility = View.GONE
-            Hint.INTRO -> {
-                hintView.text = "İntroyu geç  ▶▶     OK"
-                hintView.visibility = View.VISIBLE
-            }
-            Hint.NEXT -> hintView.visibility = View.VISIBLE
+            Hint.NONE -> hintView.hideAll()
+            Hint.INTRO -> hintView.showIntro()
+            Hint.NEXT -> Unit   // içeriği showNextCard ile güncellenir
         }
+    }
+
+    /** Sonraki bölüm kartını kuyruktaki bir sonraki öğenin bilgisiyle gösterir. */
+    private fun showNextCard(secondsLeft: Int?, fraction: Float) {
+        val next = PlaybackQueue.items.getOrNull(PlaybackQueue.index + 1) ?: return
+        val sub = listOfNotNull(next.subtitle, next.meta?.title).joinToString("  ·  ").ifBlank { null }
+        hintView.showNext(next.title, sub, secondsLeft, fraction)
     }
 
     private fun skipIntro() {
@@ -601,9 +601,9 @@ class PlayerActivity : ComponentActivity() {
                 return
             }
             val sec = ((countdownMs + 999) / 1000).toInt()
-            hintView.text = "Sonraki bölüm  ▶  $sec     OK: hemen geç · Geri: iptal"
+            showNextCard(sec, 1f - countdownMs.toFloat() / COUNTDOWN_MS)
         } else {
-            hintView.text = "Sonraki bölüm  ▶     OK: oynat · Geri: kapat"
+            showNextCard(null, 0f)
         }
         if (hint != Hint.NEXT) setHint(Hint.NEXT)
     }
