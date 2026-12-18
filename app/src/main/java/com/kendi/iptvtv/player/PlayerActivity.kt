@@ -104,6 +104,17 @@ class PlayerActivity : ComponentActivity() {
     private lateinit var hintView: TextView
     private lateinit var seekView: TextView
 
+    /** Ses kanalı değişince görüntü donmasın diye bulunulan noktaya yeniden konumlan. */
+    private var lastAudioOverride: String? = null
+    private val resyncAfterAudioChange = Runnable {
+        val p = player
+        if (p != null && p.playbackState != Player.STATE_IDLE && p.playbackState != Player.STATE_ENDED) {
+            p.setSeekParameters(SeekParameters.PREVIOUS_SYNC)   // ileri atlamasın, bir önceki tam kareye dönsün
+            p.seekTo(p.currentPosition)
+            p.setSeekParameters(SeekParameters.CLOSEST_SYNC)
+        }
+    }
+
     /** Kendi altyazı katmanımız: tüm ekranı kaplar, böylece boyut videonun en-boy oranından etkilenmez. */
     private lateinit var subtitleOverlay: SubtitleView
 
@@ -407,6 +418,15 @@ class PlayerActivity : ComponentActivity() {
         }
 
         override fun onTrackSelectionParametersChanged(parameters: TrackSelectionParameters) {
+            // Ses kanalı elle değiştirildiyse (▼ menüsü veya kontrol çubuğu) görüntüyle yeniden eşle
+            val audioOverride = parameters.overrides.values.firstOrNull { it.type == C.TRACK_TYPE_AUDIO }
+            val audioKey = audioOverride?.let { "${it.mediaTrackGroup.id}:${it.trackIndices}" }
+            if (audioKey != null && audioKey != lastAudioOverride) {
+                lastAudioOverride = audioKey
+                handler.removeCallbacks(resyncAfterAudioChange)
+                handler.postDelayed(resyncAfterAudioChange, 600)
+            }
+
             // Kullanıcı kontrollerden bir altyazı dili seçtiyse hatırla
             val override = parameters.overrides.values.firstOrNull { it.type == C.TRACK_TYPE_TEXT } ?: return
             val index = override.trackIndices.firstOrNull() ?: return
