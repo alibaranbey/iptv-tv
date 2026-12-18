@@ -143,20 +143,85 @@ class Store(context: Context) {
 
     /** Oynatıcıda elle seçilen son altyazı dili; sonraki bölümlerde önce bu denenir. */
     var lastSubtitleLang: String?
-        get() = prefs.getString("lastSubtitleLang", null)
+        get() = prefs.getString(scoped("lastSubtitleLang"), null)
         set(value) {
-            prefs.edit().putString("lastSubtitleLang", value).apply()
+            prefs.edit().putString(scoped("lastSubtitleLang"), value).apply()
         }
 
     // ---------- Favoriler ----------
-    private val favs = MutableStateFlow(prefs.getStringSet("favorites", emptySet())?.toSet() ?: emptySet())
+    // ---------- Profiller ----------
+    fun profiles(): List<Profile> {
+        val arr = runCatching { JSONArray(prefs.getString("profiles", "[]") ?: "[]") }.getOrDefault(JSONArray())
+        val list = mutableListOf<Profile>()
+        for (i in 0 until arr.length()) {
+            val o = arr.optJSONObject(i) ?: continue
+            list += Profile(o.optString("id"), o.optString("name"), o.optInt("color"))
+        }
+        if (list.none { it.id == DEFAULT_PROFILE }) list.add(0, Profile(DEFAULT_PROFILE, "Ana profil", 0))
+        return list
+    }
+
+    private fun writeProfiles(list: List<Profile>) {
+        val arr = JSONArray()
+        list.forEach { arr.put(JSONObject().put("id", it.id).put("name", it.name).put("color", it.color)) }
+        prefs.edit().putString("profiles", arr.toString()).apply()
+    }
+
+    var activeProfileId: String
+        get() = prefs.getString("activeProfile", DEFAULT_PROFILE) ?: DEFAULT_PROFILE
+        private set(value) {
+            prefs.edit().putString("activeProfile", value).commit()
+        }
+
+    val activeProfile: Profile
+        get() = profiles().firstOrNull { it.id == activeProfileId } ?: profiles().first()
+
+    /** Ana profil eski anahtarları kullanır (mevcut kayıtlar korunur), diğerleri kendi önekini alır. */
+    private fun scoped(base: String, profileId: String = activeProfileId): String =
+        if (profileId == DEFAULT_PROFILE) base else "$base@$profileId"
+
+    fun switchProfile(id: String) {
+        activeProfileId = if (profiles().any { it.id == id }) id else DEFAULT_PROFILE
+        favs.value = loadFavorites()
+        hist.value = loadHistory()
+    }
+
+    fun addProfile(name: String): Profile {
+        val list = profiles()
+        val used = list.map { it.color }.toSet()
+        val color = (0 until 6).firstOrNull { it !in used } ?: (list.size % 6)
+        val p = Profile(java.util.UUID.randomUUID().toString().take(8), name, color)
+        writeProfiles(list + p)
+        return p
+    }
+
+    fun renameProfile(id: String, name: String) {
+        writeProfiles(profiles().map { if (it.id == id) it.copy(name = name) else it })
+    }
+
+    /** Profili ve ona ait favori, geçmiş ve kaldığın yer kayıtlarını siler. Ana profil silinemez. */
+    fun deleteProfile(id: String) {
+        if (id == DEFAULT_PROFILE) return
+        writeProfiles(profiles().filter { it.id != id })
+        val e = prefs.edit()
+        prefs.all.keys
+            .filter { it.endsWith("@$id") || it.startsWith("pos@$id:") }
+            .forEach { e.remove(it) }
+        e.apply()
+        if (activeProfileId == id) switchProfile(DEFAULT_PROFILE)
+    }
+
+    private fun loadFavorites(): Set<String> =
+        prefs.getStringSet(scoped("favorites"), emptySet())?.toSet() ?: emptySet()
+
+    private val favs = MutableStateFlow(loadFavorites())
     val favorites: StateFlow<Set<String>> = favs
 
     fun toggleFavorite(key: String) {
         val set = favs.value.toMutableSet()
         if (!set.add(key)) set.remove(key)
         favs.value = set
-        prefs.edit().putStringSet("favorites", HashSet(set)).apply()
+        prefs.edit().putStringSet(scoped("favorites"), HashSet(set)).apply()
     }
 
     // ---------- İzlemeye devam et ----------
@@ -176,7 +241,7 @@ class Store(context: Context) {
     }
 
     private fun loadHistory(): List<HistoryEntry> {
-        val arr = runCatching { JSONArray(prefs.getString("history", "[]") ?: "[]") }.getOrDefault(JSONArray())
+        val arr = runCatching { JSONArray(prefs.getString(scoped("history"), "[]") ?: "[]") }.getOrDefault(JSONArray())
         val out = mutableListOf<HistoryEntry>()
         for (i in 0 until arr.length()) {
             val o = arr.optJSONObject(i) ?: continue
@@ -223,13 +288,18 @@ class Store(context: Context) {
                     .put("updatedAt", e.updatedAt)
             )
         }
-        prefs.edit().putString("history", arr.toString()).apply()
+        prefs.edit().putString(scoped("history"), arr.toString()).apply()
     }
 
     // ---------- Kaldığın yer ----------
-    fun position(key: String): Long = prefs.getLong("pos:$key", 0L)
+    private fun posKey(key: String): String {
+        val pid = activeProfileId
+        return if (pid == DEFAULT_PROFILE) "pos:$key" else "pos@$pid:$key"
+    }
+
+    fun position(key: String): Long = prefs.getLong(posKey(key), 0L)
 
     fun savePosition(key: String, positionMs: Long) {
-        prefs.edit().putLong("pos:$key", positionMs).apply()
+        prefs.edit().putLong(posKey(key), positionMs).apply()
     }
 }

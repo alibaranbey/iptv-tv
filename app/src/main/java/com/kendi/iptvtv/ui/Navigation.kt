@@ -23,7 +23,12 @@ sealed class Screen(val key: String) {
     data class MovieDetail(val movie: Movie) : Screen("movie:${movie.id}")
     data class SeriesDetail(val series: Series) : Screen("seriesDetail:${series.id}")
     data object Settings : Screen("settings")
+    data object Profiles : Screen("profiles")
 }
+
+/** Girişten sonra: birden fazla profil varsa "Kim izliyor?" ekranı, yoksa ana sayfa. */
+fun screenAfterLogin(): Screen =
+    if (Graph.store.profiles().size > 1) Screen.Profiles else Screen.Home
 
 /** Çok basit bir geri yığını (back stack). */
 class Nav(start: Screen) {
@@ -75,6 +80,7 @@ fun AppRoot() {
             is Screen.MovieDetail -> MovieDetailScreen(screen.movie)
             is Screen.SeriesDetail -> SeriesDetailScreen(screen.series)
             is Screen.Settings -> SettingsScreen(nav)
+            is Screen.Profiles -> ProfilesScreen(nav)
         }
     }
 }

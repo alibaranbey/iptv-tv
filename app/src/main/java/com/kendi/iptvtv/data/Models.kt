@@ -108,3 +108,8 @@ data class HistoryEntry(
     val durationMs: Long,
     val updatedAt: Long,
 )
+
+/** Aile içi izleme profili. "default" kimlikli ana profil silinemez. */
+data class Profile(val id: String, val name: String, val color: Int)
+
+const val DEFAULT_PROFILE = "default"

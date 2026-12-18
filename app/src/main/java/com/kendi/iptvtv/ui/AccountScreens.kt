@@ -71,7 +71,7 @@ fun AccountsScreen(nav: Nav) {
         scope.launch {
             try {
                 repo.login(acc)
-                nav.replaceAll(Screen.Home)
+                nav.replaceAll(screenAfterLogin())
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -232,7 +232,7 @@ fun LoginScreen(nav: Nav, edit: Account?) {
             try {
                 Graph.repo.login(acc)
                 Graph.store.saveAccount(acc)
-                nav.replaceAll(Screen.Home)
+                nav.replaceAll(screenAfterLogin())
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -264,7 +264,7 @@ fun LoginScreen(nav: Nav, edit: Account?) {
             TvButton("M3U adresi", selected = type == AccountType.M3U) { type = AccountType.M3U }
         }
         Spacer(Modifier.height(20.dp))
-        TvTextField(name, { name = it }, "Profil adı (isteğe bağlı)")
+        TvTextField(name, { name = it }, "Hesap adı (isteğe bağlı)")
         Spacer(Modifier.height(12.dp))
         if (type == AccountType.XTREAM) {
             TvTextField(server, { server = it }, "Sunucu adresi (ör. http://ornek.com:8080)", keyboardType = KeyboardType.Uri)
@@ -330,7 +330,7 @@ fun HomeScreen(nav: Nav) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
                 Text("IPTV TV", style = MaterialTheme.typography.displaySmall, fontWeight = FontWeight.Bold)
-                Text(acc?.name ?: "", color = Muted)
+                Text((acc?.name ?: "") + "  ·  Profil: " + Graph.store.activeProfile.name, color = Muted)
             }
             Column(horizontalAlignment = Alignment.End) {
                 if (info != null) {
@@ -380,6 +380,7 @@ fun HomeScreen(nav: Nav) {
         Spacer(Modifier.height(24.dp))
         ContinueWatchingRow(Modifier.padding(bottom = 24.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+            TvButton("Profil değiştir") { nav.replaceAll(Screen.Profiles) }
             TvButton("Hesap değiştir") { nav.replaceAll(Screen.Accounts) }
             TvButton("Ayarlar") { nav.push(Screen.Settings) }
         }
