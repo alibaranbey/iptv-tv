@@ -38,26 +38,17 @@ class SkipHintView(context: Context) : FrameLayout(context) {
         includeFontPadding = false
     }
 
-    /** Küçük "OK" tuş rozeti */
-    private fun okBadge(): TextView = text(11f, Color.WHITE, bold = true).apply {
-        text = "OK"
-        letterSpacing = 0.08f
-        background = rounded(0x33FFFFFF, 5f, 0x66FFFFFF, 1f)
-        setPadding(dp(7f), dp(3f), dp(7f), dp(3f))
-    }
-
     // ---------------- İntroyu geç hapı ----------------
     private val introPill = LinearLayout(context).apply {
         orientation = LinearLayout.HORIZONTAL
         gravity = Gravity.CENTER_VERTICAL
         background = rounded(0xD9121212.toInt(), 26f, 0x59FFFFFF, 1.5f)
-        setPadding(dp(20f), dp(11f), dp(14f), dp(11f))
+        setPadding(dp(20f), dp(11f), dp(22f), dp(11f))
         addView(text(17f, Color.WHITE, bold = true).apply { text = "»" })
         addView(text(15f, Color.WHITE).apply {
             text = "İntroyu geç"
-            setPadding(dp(10f), 0, dp(14f), 0)
+            setPadding(dp(10f), 0, 0, 0)
         })
-        addView(okBadge())
         layoutParams = FrameLayout.LayoutParams(FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM or Gravity.END)
         visibility = View.GONE
     }
@@ -119,8 +110,6 @@ class SkipHintView(context: Context) : FrameLayout(context) {
         }
         row.addView(texts)
         row.addView(countdownText)
-        row.addView(View(context).apply { layoutParams = LinearLayout.LayoutParams(dp(10f), 1) })
-        row.addView(okBadge())
         addView(row)
         addView(progress)
         layoutParams = FrameLayout.LayoutParams(dp(330f), FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM or Gravity.END)
