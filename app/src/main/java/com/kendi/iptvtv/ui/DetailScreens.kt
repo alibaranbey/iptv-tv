@@ -259,7 +259,7 @@ private fun SeriesDetailContent(series: Series, info: SeriesInfo) {
                     }
                     Spacer(Modifier.height(14.dp))
                     Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                        val resumeEps = resume?.let { info.seasons[it.season] }
+                        val resumeEps = if (resume != null) allEpisodes(info) else null
                         val resumeIndex = resumeEps?.indexOfFirst { it.id == resume?.episodeId } ?: -1
                         if (resume != null && resumeEps != null && resumeIndex >= 0) {
                             val pos = if (resume.positionMs > 0) " (${formatPosition(resume.positionMs)})" else ""
@@ -304,7 +304,14 @@ private fun SeriesDetailContent(series: Series, info: SeriesInfo) {
                 ) {
                     itemsIndexed(episodes) { index, ep ->
                         EpisodeRow(ep, positions[ep.id] ?: 0L) {
-                            context.play(episodePlayItems(accountId, series, episodes), index)
+                            // Tüm sezonları sıraya koy: sezon sonunda "Sonraki bölüm" yeni sezona geçsin
+                            val all = allEpisodes(info)
+                            val start = all.indexOfFirst { it.id == ep.id }.takeIf { it >= 0 }
+                            if (start != null) {
+                                context.play(episodePlayItems(accountId, series, all), start)
+                            } else {
+                                context.play(episodePlayItems(accountId, series, episodes), index)
+                            }
                         }
                     }
                 }
@@ -316,6 +323,10 @@ private fun SeriesDetailContent(series: Series, info: SeriesInfo) {
 private fun episodeKey(accountId: String, ep: Episode) = "ep:$accountId:${ep.id}"
 
 /** Bir sezonun bölümlerini oynatıcı kuyruğuna çevirir (sonraki bölüm ve "izlemeye devam et" için). */
+/** Tüm sezonların bölümleri, sezon ve bölüm sırasıyla. */
+fun allEpisodes(info: SeriesInfo): List<Episode> =
+    info.seasons.toSortedMap().values.flatMap { list -> list.sortedBy { it.episode } }
+
 fun episodePlayItems(accountId: String, series: Series, episodes: List<Episode>): List<PlayItem> =
     episodes.map {
         PlayItem(

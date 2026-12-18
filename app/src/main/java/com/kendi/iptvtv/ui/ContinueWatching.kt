@@ -83,7 +83,7 @@ fun ContinueWatchingRow(modifier: Modifier = Modifier) {
             try {
                 val series = Series(e.id, e.title, e.image, "", null, null)
                 val info = repo.seriesInfo(series)
-                val eps = info.seasons[e.season].orEmpty()
+                val eps = allEpisodes(info)
                 val index = eps.indexOfFirst { it.id == e.episodeId }
                 if (index >= 0) {
                     context.play(episodePlayItems(accountId, series, eps), index)
