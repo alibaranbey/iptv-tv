@@ -56,6 +56,12 @@ fun ContinueWatchingRow(modifier: Modifier = Modifier) {
     if (entries.isEmpty()) return
 
     var busy by remember { mutableStateOf(false) }
+    var editing by remember { mutableStateOf(false) }
+
+    fun remove(e: HistoryEntry) {
+        store.removeHistory(e.key)
+        Toast.makeText(context, "\"${e.title}\" listeden kaldırıldı", Toast.LENGTH_SHORT).show()
+    }
 
     fun resume(e: HistoryEntry) {
         if (busy) return
@@ -108,8 +114,14 @@ fun ContinueWatchingRow(modifier: Modifier = Modifier) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text("İzlemeye devam et", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
             Spacer(Modifier.width(16.dp))
+            TvButton(if (editing) "Bitti" else "Düzenle", selected = editing) { editing = !editing }
+            Spacer(Modifier.width(16.dp))
             Text(
-                if (busy) "Açılıyor…" else "Kaldırmak için OK'u basılı tutun",
+                when {
+                    busy -> "Açılıyor…"
+                    editing -> "Kaldırmak istediğiniz karta OK'a basın"
+                    else -> ""
+                },
                 color = Muted,
                 style = MaterialTheme.typography.bodySmall,
             )
@@ -122,11 +134,9 @@ fun ContinueWatchingRow(modifier: Modifier = Modifier) {
             items(entries, key = { it.key }) { e ->
                 ContinueCard(
                     entry = e,
-                    onClick = { resume(e) },
-                    onLongClick = {
-                        store.removeHistory(e.key)
-                        Toast.makeText(context, "\"${e.title}\" listeden kaldırıldı", Toast.LENGTH_SHORT).show()
-                    },
+                    editing = editing,
+                    onClick = { if (editing) remove(e) else resume(e) },
+                    onLongClick = { remove(e) },
                 )
             }
         }
@@ -134,7 +144,7 @@ fun ContinueWatchingRow(modifier: Modifier = Modifier) {
 }
 
 @Composable
-private fun ContinueCard(entry: HistoryEntry, onClick: () -> Unit, onLongClick: () -> Unit) {
+private fun ContinueCard(entry: HistoryEntry, editing: Boolean, onClick: () -> Unit, onLongClick: () -> Unit) {
     FocusCard(
         onClick = onClick,
         onLongClick = onLongClick,
@@ -199,6 +209,21 @@ private fun ContinueCard(entry: HistoryEntry, onClick: () -> Unit, onLongClick: 
                         trackColor = androidx.compose.ui.graphics.Color(0x33FFFFFF),
                     )
                 }
+            }
+        }
+        if (editing) {
+            Box(
+                Modifier
+                    .fillMaxSize()
+                    .background(androidx.compose.ui.graphics.Color(0xB3000000)),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    "✕  Kaldır",
+                    color = androidx.compose.ui.graphics.Color(0xFFFF6B6B),
+                    fontWeight = FontWeight.Bold,
+                    style = MaterialTheme.typography.titleMedium,
+                )
             }
         }
     }

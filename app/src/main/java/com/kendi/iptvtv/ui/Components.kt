@@ -44,6 +44,12 @@ import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.nativeKeyEvent
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
@@ -154,6 +160,36 @@ fun FocusCard(
 ) {
     var focused by remember { mutableStateOf(false) }
     val scale by animateFloatAsState(if (focused) focusScale else 1f, label = "focusScale")
+    // Kumandada OK'u basılı tutmayı kendimiz algılıyoruz (TV'de dokunmatik uzun basma yok)
+    val longFired = remember { booleanArrayOf(false) }
+    val longPressModifier = if (onLongClick == null) Modifier else Modifier.onPreviewKeyEvent { e ->
+        val isOk = e.key == Key.DirectionCenter || e.key == Key.Enter || e.key == Key.NumPadEnter
+        if (!isOk) return@onPreviewKeyEvent false
+        when (e.type) {
+            KeyEventType.KeyDown -> {
+                val native = e.nativeKeyEvent
+                if (native.repeatCount == 0) {
+                    longFired[0] = false
+                    false                       // ilk basış normal tıklama akışına gitsin
+                } else {
+                    if (!longFired[0] && native.eventTime - native.downTime >= 550) {
+                        longFired[0] = true
+                        onLongClick()
+                    }
+                    true                        // tekrar eden basışları yut
+                }
+            }
+            KeyEventType.KeyUp -> {
+                if (longFired[0]) {
+                    longFired[0] = false
+                    true                        // uzun basmadan sonra tıklama tetiklenmesin
+                } else {
+                    false
+                }
+            }
+            else -> false
+        }
+    }
     val bg = when {
         focused -> focusedColor
         selected -> selectedColor
@@ -172,7 +208,8 @@ fun FocusCard(
                 focused = it.isFocused
                 if (it.isFocused) onFocused?.invoke()
             }
-            .combinedClickable(onLongClick = onLongClick, onClick = onClick),
+            .then(longPressModifier)
+            .combinedClickable(onClick = onClick),
     ) {
         content(focused)
     }
