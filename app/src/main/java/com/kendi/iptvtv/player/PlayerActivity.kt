@@ -265,8 +265,8 @@ class PlayerActivity : ComponentActivity() {
         val httpFactory = DefaultHttpDataSource.Factory()
             .setUserAgent(USER_AGENT)
             .setAllowCrossProtocolRedirects(true)
-            .setConnectTimeoutMs(20_000)
-            .setReadTimeoutMs(30_000)
+            .setConnectTimeoutMs(30_000)
+            .setReadTimeoutMs(60_000)
         val mediaSourceFactory = DefaultMediaSourceFactory(DefaultDataSource.Factory(this, httpFactory))
         val renderers = buildRenderersFactory().setEnableDecoderFallback(true)
         val meter = DefaultBandwidthMeter.Builder(this).build()
@@ -344,6 +344,9 @@ class PlayerActivity : ComponentActivity() {
         if (::playerView.isInitialized) playerView.player = null
     }
 
+    /** "Tekrar dene"de hatanın olduğu saniyeden devam etmek için (−1: kayıtlı konumu kullan) */
+    private var resumeOverrideMs = -1L
+
     private fun playCurrent() {
         val p = player ?: return
         val item = current ?: return
@@ -357,7 +360,10 @@ class PlayerActivity : ComponentActivity() {
         }
 
         var startPos = 0L
-        if (!item.isLive && item.resumeKey != null) {
+        if (!item.isLive && resumeOverrideMs >= 0) {
+            startPos = resumeOverrideMs
+            resumeOverrideMs = -1L
+        } else if (!item.isLive && item.resumeKey != null) {
             startPos = Graph.store.position(item.resumeKey)
             if (startPos > 5_000) toast("Kaldığınız yerden devam ediliyor (${formatMs(startPos)})")
         }
@@ -395,17 +401,25 @@ class PlayerActivity : ComponentActivity() {
             // Dosya türü/içerik hatası tekrar denemeyle düzelmez: hemen nedenini göster
             val parsingError = error.errorCode in
                 PlaybackException.ERROR_CODE_PARSING_CONTAINER_MALFORMED..PlaybackException.ERROR_CODE_PARSING_MANIFEST_UNSUPPORTED
-            if (!(parsingError && !item.isLive) && retries < 3) {
+            // Bağlantı hatalarında dizi/filmde daha sabırlı ol: 5 deneme, giderek artan bekleme
+            val maxRetries = if (item.isLive) 3 else 5
+            if (!(parsingError && !item.isLive) && retries < maxRetries) {
                 retries++
+                if (!item.isLive) {
+                    infoView.text = "Bağlantı yeniden kuruluyor…  ($retries/$maxRetries)"
+                    infoView.visibility = View.VISIBLE
+                    handler.removeCallbacks(hideInfo)
+                    handler.postDelayed(hideInfo, 2_000L * retries + 3_000)
+                }
                 handler.postDelayed({
                     player?.let {
                         if (item.isLive) it.seekToDefaultPosition()
                         it.prepare()
                     }
-                }, 1_500L * retries)
+                }, (if (item.isLive) 1_500L else 2_000L) * retries)
                 return
             }
-            diagnoseAndShow(error, item)
+            diagnoseAndShow(error, item, p.currentPosition)
         }
 
         override fun onCues(cueGroup: CueGroup) {
@@ -685,7 +699,7 @@ class PlayerActivity : ComponentActivity() {
         }
         if (textCount == 0) add("     Bu içerikte altyazı yok", null)
 
-        AlertDialog.Builder(this, android.R.style.Theme_Material_Dialog_Alert)
+        trackDialog = AlertDialog.Builder(this, android.R.style.Theme_Material_Dialog_Alert)
             .setTitle("Ses ve Altyazı")
             .setItems(labels.toTypedArray()) { dialog, which ->
                 val action = actions[which]
@@ -705,24 +719,53 @@ class PlayerActivity : ComponentActivity() {
     // ---------------- Hata teşhisi ----------------
 
     private var errorDialog: AlertDialog? = null
+    private var trackDialog: AlertDialog? = null
 
     /** Sunucunun bu adreste gerçekte ne gönderdiğine bakar ve anlaşılır bir mesaj gösterir. */
-    private fun diagnoseAndShow(error: PlaybackException, item: PlayItem) {
+    private fun diagnoseAndShow(error: PlaybackException, item: PlayItem, positionMs: Long) {
         if (errorDialog?.isShowing == true) return
+        val ioError = error.errorCode in 2000..2999
         lifecycleScope.launch {
             val diagnosis = withContext(Dispatchers.IO) {
                 try {
-                    probeUrl(item.url)
+                    probeUrl(item.url, ioError)
                 } catch (e: Exception) {
                     "Sunucuya ulaşılamadı: ${e.friendly()}"
                 }
             }
             if (isFinishing || isDestroyed) return@launch
-            showErrorDialog(error, diagnosis, item)
+            showErrorDialog(error, diagnosis, item, positionMs)
         }
     }
 
-    private fun probeUrl(url: String): String {
+    /** Sunucu dosyanın ortasından okumaya (sarma için gerekli) izin veriyor mu? */
+    private fun probeRange(url: String, total: Long): String {
+        val start = if (total > 20_000_000) total / 2 else 5_000_000L
+        val req = Request.Builder()
+            .url(url)
+            .header("User-Agent", USER_AGENT)
+            .header("Range", "bytes=$start-${start + 4095}")
+            .build()
+        Graph.repo.http.newCall(req).execute().use { r ->
+            return when {
+                r.code == 206 ->
+                    "Sunucu dosyayı sorunsuz veriyor; oynatma sırasında bağlantı geçici olarak kesilmiş. " +
+                        "\"Tekrar dene\" ile kaldığınız yerden devam edebilirsiniz."
+                r.code == 200 ->
+                    "Sunucu bu dosyada ortadan okumayı desteklemiyor. Bu yüzden ileri/geri sarma ve " +
+                        "intro atlama bağlantıyı koparabiliyor. Baştan izlemek sorun çıkarmaz; " +
+                        "sarmanız gerekirse VLC'de açmayı deneyin."
+                r.code == 401 || r.code == 403 ->
+                    "Sunucu bağlantıyı reddetti (HTTP ${r.code}). Aynı anda izleme sınırı dolmuş olabilir; " +
+                        "biraz bekleyip \"Tekrar dene\"ye basın."
+                else ->
+                    "Sunucu dosyanın ortasından okuma isteğine hata verdi (HTTP ${r.code}). " +
+                        "Bağlantı sağlayıcı tarafında kesiliyor olabilir."
+            }
+        }
+    }
+
+    private fun probeUrl(url: String, ioError: Boolean): String {
         val req = Request.Builder()
             .url(url)
             .header("User-Agent", USER_AGENT)
@@ -767,6 +810,11 @@ class PlayerActivity : ComponentActivity() {
                 else -> null
             }
             if (format != null) {
+                if (format.second && ioError) {
+                    // Dosya sağlam görünüyor; sorun bağlantıda. Sarma desteğini de kontrol et.
+                    return "Bağlantı hatası: oynatıcı veriyi indirirken sunucuyla bağlantı kesildi.\n\n" +
+                        probeRange(url, total)
+                }
                 return if (format.second) {
                     "Dosya ${format.first} türünde; bu tür destekleniyor ama içerik açılamadı. " +
                         "Dosya bozuk ya da yarım yüklenmiş olabilir. VLC'de açmayı deneyin."
@@ -799,13 +847,16 @@ class PlayerActivity : ComponentActivity() {
         }
     }
 
-    private fun showErrorDialog(error: PlaybackException, diagnosis: String, item: PlayItem) {
+    private fun showErrorDialog(error: PlaybackException, diagnosis: String, item: PlayItem, positionMs: Long) {
+        trackDialog?.dismiss()
+        trackDialog = null
         errorDialog = AlertDialog.Builder(this, android.R.style.Theme_Material_Dialog_Alert)
             .setTitle("Oynatılamadı")
             .setMessage("$diagnosis\n\nHata kodu: ${error.errorCodeName}")
             .setPositiveButton("VLC'de aç") { _, _ -> openExternal(item) }
             .setNeutralButton("Tekrar dene") { _, _ ->
                 retries = 0
+                if (!item.isLive && positionMs > 0) resumeOverrideMs = positionMs
                 playCurrent()
             }
             .setNegativeButton("Kapat") { _, _ -> finish() }
