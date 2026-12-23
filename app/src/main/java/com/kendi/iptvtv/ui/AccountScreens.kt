@@ -422,6 +422,7 @@ fun SettingsScreen(nav: Nav) {
     var audio by remember { mutableStateOf(store.audioMode) }
     var audioCompat by remember { mutableStateOf(store.audioCompat) }
     var livePreview by remember { mutableStateOf(store.livePreview) }
+    var multiView by remember { mutableStateOf(store.multiView) }
     var subSize by remember { mutableStateOf(store.subtitleSize) }
     var introSec by remember { mutableStateOf(store.introSkipSec) }
     var nextMode by remember { mutableStateOf(store.nextMode) }
@@ -478,6 +479,15 @@ fun SettingsScreen(nav: Nav) {
         Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             TvButton("Açık", selected = livePreview) { livePreview = true; store.livePreview = true }
             TvButton("Kapalı", selected = !livePreview) { livePreview = false; store.livePreview = false }
+        }
+
+        Spacer(Modifier.height(32.dp))
+        Text("Çoklu izleme", fontWeight = FontWeight.SemiBold)
+        Text("Açıkken Canlı TV'de ekranı 2'ye veya 4'e bölüp aynı anda birden fazla kanal izleyebilirsiniz. Kanallar yine her zaman tek ekran açılır; çoklu izlemeye yalnızca siz seçerseniz geçilir. Paketinizin aynı anda birden fazla bağlantıya izin vermesi gerekir.", color = Muted)
+        Spacer(Modifier.height(12.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            TvButton("Açık", selected = multiView) { multiView = true; store.multiView = true }
+            TvButton("Kapalı", selected = !multiView) { multiView = false; store.multiView = false }
         }
 
         Spacer(Modifier.height(32.dp))

@@ -155,6 +155,13 @@ class Store(context: Context) {
             prefs.edit().putBoolean("livePreview", value).apply()
         }
 
+    /** Çoklu izleme (2'li / 4'lü ekran) düğmeleri görünsün mü. Varsayılan kapalı. */
+    var multiView: Boolean
+        get() = prefs.getBoolean("multiView", false)
+        set(value) {
+            prefs.edit().putBoolean("multiView", value).apply()
+        }
+
     // ---------- Dizi başına ses/altyazı seçimi ----------
     /** Kayıtlı seçim: ilk değer ses dili, ikinci altyazı dili ("off" = kapalı). Kayıt yoksa null. */
     fun seriesTracks(seriesId: String): Pair<String?, String?>? {

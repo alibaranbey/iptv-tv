@@ -157,6 +157,14 @@ class Repository(private val store: Store) {
 
     fun cachedChannel(id: String): LiveChannel? = live?.firstOrNull { it.id == id }
 
+    /** Paketin aynı anda izin verdiği yayın sayısı (çoklu izleme için, en fazla 4; bilinmiyorsa 4). */
+    val maxStreams: Int
+        get() = userInfo?.maxConnections?.toIntOrNull()?.takeIf { it > 0 }?.coerceAtMost(4) ?: 4
+
+    /** Çoklu izleme ayarı açık ve paket en az 2 bağlantıya izin veriyor mu? */
+    val multiViewAvailable: Boolean
+        get() = store.multiView && maxStreams >= 2
+
     /** Bu program arşivden izlenebilir mi? */
     fun canCatchup(channel: LiveChannel, item: EpgItem, now: Long = System.currentTimeMillis()): Boolean {
         if (account?.type != AccountType.XTREAM || !channel.archive) return false

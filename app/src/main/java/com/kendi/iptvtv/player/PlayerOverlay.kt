@@ -73,7 +73,7 @@ class PlayerUiState {
 
 sealed interface OverlayPanel {
     data object None : OverlayPanel
-    data class Channels(val items: List<PlayItem>, val current: Int) : OverlayPanel
+    data class Channels(val items: List<PlayItem>, val current: Int, val multiView: Boolean = false) : OverlayPanel
     data class Tracks(val data: TrackMenuData) : OverlayPanel
     data class Error(val data: ErrorInfo) : OverlayPanel
 }
@@ -116,6 +116,7 @@ data class ErrorInfo(
 
 interface OverlayCallbacks {
     fun onChannelPick(index: Int)
+    fun onChannelLongPick(index: Int)
     fun onRetry()
     fun onOpenVlc()
     fun onClose()
@@ -287,6 +288,14 @@ private fun ChannelListPanel(panel: OverlayPanel.Channels, cb: OverlayCallbacks,
             Text("KANAL LİSTESİ", color = Muted, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
             Text("${panel.items.size} kanal", color = Muted, fontSize = 12.sp)
         }
+        if (panel.multiView) {
+            Text(
+                "OK basılı tut: yanına ekleyip çoklu izle",
+                color = Gold,
+                fontSize = 11.sp,
+                modifier = Modifier.padding(horizontal = 6.dp),
+            )
+        }
         Spacer(Modifier.height(6.dp))
         LazyColumn(
             state = listState,
@@ -306,6 +315,7 @@ private fun ChannelListPanel(panel: OverlayPanel.Channels, cb: OverlayCallbacks,
                 val program = epg?.firstOrNull { it.start <= nowMs && it.end > nowMs }
                 FocusCard(
                     onClick = { cb.onChannelPick(index) },
+                    onLongClick = if (panel.multiView) ({ cb.onChannelLongPick(index) }) else null,
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(50.dp)

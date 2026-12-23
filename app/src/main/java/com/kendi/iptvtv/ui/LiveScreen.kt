@@ -56,6 +56,7 @@ import com.kendi.iptvtv.data.LiveChannel
 import com.kendi.iptvtv.data.favKey
 import com.kendi.iptvtv.player.PlayItem
 import com.kendi.iptvtv.player.play
+import com.kendi.iptvtv.player.startMultiView
 import kotlinx.coroutines.delay
 
 @Composable
@@ -443,10 +444,17 @@ private fun ChannelPanel(
             }
         }
         Spacer(Modifier.weight(1f))
-        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        val multi = Graph.repo.multiViewAvailable
+        val context = LocalContext.current
+        Row(horizontalArrangement = Arrangement.spacedBy(if (multi) 8.dp else 10.dp)) {
             TvButton("▶ İzle", onClick = onPlay)
             TvButton("Yayın akışı", onClick = onGuide)
-            TvButton(if (isFav) "★" else "☆ Favori", onClick = onToggleFav)
+            if (multi) {
+                TvButton("Çoklu") { context.startMultiView(listOf(channel.id), pickPane = 1) }
+                TvButton(if (isFav) "★" else "☆", onClick = onToggleFav)
+            } else {
+                TvButton(if (isFav) "★" else "☆ Favori", onClick = onToggleFav)
+            }
         }
     }
 }

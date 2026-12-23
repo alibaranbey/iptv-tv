@@ -131,6 +131,16 @@ class PlayerActivity : ComponentActivity() {
             }
         }
 
+        override fun onChannelLongPick(index: Int) {
+            val cur = current?.channelId ?: return
+            val picked = PlaybackQueue.items.getOrNull(index)?.channelId ?: return
+            closePanel()
+            // Önce bu oynatıcının bağlantısını bırak, sonra çoklu izlemeyi aç
+            releasePlayer()
+            if (picked == cur) startMultiView(listOf(cur), pickPane = 1) else startMultiView(listOf(cur, picked))
+            finish()
+        }
+
         override fun onRetry() {
             val item = errorItem ?: current ?: return
             closePanel()
@@ -526,7 +536,7 @@ class PlayerActivity : ComponentActivity() {
             showLiveBar()
             return
         }
-        openPanel(OverlayPanel.Channels(items, PlaybackQueue.index))
+        openPanel(OverlayPanel.Channels(items, PlaybackQueue.index, Graph.repo.multiViewAvailable))
     }
 
     /** Numara tuşlarıyla yazılan kanala geç. */
