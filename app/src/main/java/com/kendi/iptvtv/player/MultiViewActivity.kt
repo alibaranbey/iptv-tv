@@ -267,7 +267,7 @@ class MultiViewActivity : ComponentActivity() {
         for (i in 0 until 4) players[i]?.volume = if (i == active) 1f else 0f
     }
 
-    private fun setActive(i: Int) {
+    private fun selectPane(i: Int) {
         if (i !in 0 until layout || i == active) return
         active = i
         applyVolumes()
@@ -281,7 +281,7 @@ class MultiViewActivity : ComponentActivity() {
         startAll()
     }
 
-    private fun setLayout(n: Int) {
+    private fun changeLayout(n: Int) {
         if (n == 4 && maxStreams < 3) {
             toast("Paketiniz aynı anda $maxStreams kanala izin veriyor; 4'lü düzen kullanılamaz.")
             return
@@ -360,10 +360,10 @@ class MultiViewActivity : ComponentActivity() {
         val col = active % 2
         val row = active / 2
         when (event.keyCode) {
-            KeyEvent.KEYCODE_DPAD_LEFT -> setActive(row * 2)
-            KeyEvent.KEYCODE_DPAD_RIGHT -> setActive(row * 2 + 1)
-            KeyEvent.KEYCODE_DPAD_UP -> if (layout == 4) setActive(col) else if (event.repeatCount == 0) zap(active, -1)
-            KeyEvent.KEYCODE_DPAD_DOWN -> if (layout == 4) setActive(2 + col) else if (event.repeatCount == 0) zap(active, 1)
+            KeyEvent.KEYCODE_DPAD_LEFT -> selectPane(row * 2)
+            KeyEvent.KEYCODE_DPAD_RIGHT -> selectPane(row * 2 + 1)
+            KeyEvent.KEYCODE_DPAD_UP -> if (layout == 4) selectPane(col) else if (event.repeatCount == 0) zap(active, -1)
+            KeyEvent.KEYCODE_DPAD_DOWN -> if (layout == 4) selectPane(2 + col) else if (event.repeatCount == 0) zap(active, 1)
             KeyEvent.KEYCODE_CHANNEL_UP, KeyEvent.KEYCODE_PAGE_UP -> zap(active, -1)
             KeyEvent.KEYCODE_CHANNEL_DOWN, KeyEvent.KEYCODE_PAGE_DOWN -> zap(active, 1)
             else -> return super.dispatchKeyEvent(event)
@@ -594,8 +594,8 @@ class MultiViewActivity : ComponentActivity() {
                 add("Tam ekran izle" to { sheetOpen = false; goFullscreen() })
                 add("Bölmeyi boşalt" to { sheetOpen = false; setPaneChannel(active, null) })
             }
-            if (layout == 2) add("4'lü düzene geç" to { sheetOpen = false; setLayout(4) })
-            else add("2'li düzene geç" to { sheetOpen = false; setLayout(2) })
+            if (layout == 2) add("4'lü düzene geç" to { sheetOpen = false; changeLayout(4) })
+            else add("2'li düzene geç" to { sheetOpen = false; changeLayout(2) })
             add("Çoklu izlemeden çık" to { finish() })
         }
         Box(
@@ -734,7 +734,7 @@ class MultiViewActivity : ComponentActivity() {
                             pickerFor = -1
                             if (usedIn != null) setPaneChannel(usedIn, panes[pane])
                             setPaneChannel(pane, c)
-                            setActive(pane)
+                            selectPane(pane)
                         },
                         modifier = Modifier
                             .fillMaxWidth()
