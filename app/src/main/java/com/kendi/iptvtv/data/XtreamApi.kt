@@ -9,6 +9,10 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.IOException
 import java.net.URLEncoder
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import java.util.TimeZone
 
 const val USER_AGENT = "IPTVSmartersPlayer"
 
@@ -21,6 +25,10 @@ class XtreamApi(
     private val base = account.server.trimEnd('/')
     private val user = account.username
     private val pass = account.password
+
+    /** Sunucunun saat dilimi: arşiv adreslerindeki saat bu dilimde yazılır. */
+    var serverTimeZone: TimeZone = TimeZone.getDefault()
+        private set
 
     private fun apiUrl(params: String = ""): String =
         "$base/player_api.php?username=${enc(user)}&password=${enc(pass)}$params"
@@ -49,6 +57,10 @@ class XtreamApi(
         val root = JSONObject(text)
         val ui = root.optJSONObject("user_info") ?: throw IOException("Sunucu yanıtı geçersiz (user_info yok).")
         if (ui.str("auth") == "0") throw IOException("Kullanıcı adı veya şifre hatalı.")
+        root.optJSONObject("server_info")?.str("timezone")?.let { id ->
+            val tz = TimeZone.getTimeZone(id)
+            if (tz.id == id) serverTimeZone = tz
+        }
         val status = ui.str("status")
         if (status != null && !status.equals("Active", ignoreCase = true)) {
             throw IOException("Hesap durumu: $status")
@@ -89,6 +101,8 @@ class XtreamApi(
                 categoryId = o.str("category_id") ?: "",
                 epgId = o.str("epg_channel_id"),
                 url = "$base/live/$user/$pass/$id.$liveFormat",
+                archive = o.str("tv_archive") == "1",
+                archiveDays = o.str("tv_archive_duration")?.toIntOrNull() ?: 0,
             )
         }
         return list
@@ -215,6 +229,34 @@ class XtreamApi(
             list += EpgItem(b64(o.str("title")), b64(o.str("description")), start, end)
         }
         return list.sortedBy { it.start }
+    }
+
+    /** Kanalın birkaç günlük tam yayın akışı (geçmiş programlar dahil). */
+    suspend fun fullEpg(streamId: String): List<EpgItem> {
+        val text = fetch(apiUrl("&action=get_simple_data_table&stream_id=$streamId")).trim()
+        if (!text.startsWith("{")) return emptyList()
+        val arr = JSONObject(text).optJSONArray("epg_listings") ?: return emptyList()
+        val byStart = sortedMapOf<Long, EpgItem>()
+        for (i in 0 until arr.length()) {
+            val o = arr.optJSONObject(i) ?: continue
+            val start = (o.str("start_timestamp")?.toLongOrNull() ?: continue) * 1000
+            val end = (o.str("stop_timestamp")?.toLongOrNull() ?: continue) * 1000
+            if (end <= start) continue
+            byStart[start] = EpgItem(b64(o.str("title")), b64(o.str("description")), start, end)
+        }
+        // Üst üste binen kayıtları kırp
+        val list = byStart.values.toMutableList()
+        for (i in 0 until list.size - 1) {
+            if (list[i].end > list[i + 1].start) list[i] = list[i].copy(end = list[i + 1].start)
+        }
+        return list.filter { it.end > it.start }
+    }
+
+    /** Arşivdeki bir programın oynatma adresi (Xtream timeshift). */
+    fun catchupUrl(streamId: String, startMs: Long, endMs: Long): String {
+        val fmt = SimpleDateFormat("yyyy-MM-dd:HH-mm", Locale.US).apply { timeZone = serverTimeZone }
+        val minutes = ((endMs - startMs + 59_999) / 60_000).coerceAtLeast(1)
+        return "$base/timeshift/$user/$pass/$minutes/${fmt.format(Date(startMs))}/$streamId.ts"
     }
 
     companion object {

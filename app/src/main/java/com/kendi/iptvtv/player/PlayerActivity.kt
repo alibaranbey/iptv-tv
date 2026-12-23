@@ -14,8 +14,10 @@ import android.view.WindowManager
 import android.widget.FrameLayout
 import android.widget.TextView
 import android.widget.Toast
-import android.app.AlertDialog
 import androidx.activity.ComponentActivity
+import androidx.compose.ui.platform.ComposeView
+import androidx.compose.ui.platform.ViewCompositionStrategy
+import com.kendi.iptvtv.data.EpgItem
 import androidx.annotation.OptIn
 import androidx.media3.common.C
 import androidx.media3.common.Format
@@ -67,6 +69,9 @@ data class PlayItem(
     val resumeKey: String? = null,
     val subtitle: String? = null,
     val meta: WatchMeta? = null,
+    /** Canlı kanal kimliği (yayın akışı, arşiv ve son izlenenler için) */
+    val channelId: String? = null,
+    val logo: String? = null,
 )
 
 /** "İzlemeye devam et" listesi için film/dizi bilgisi. */
@@ -103,6 +108,45 @@ class PlayerActivity : ComponentActivity() {
     private lateinit var statsView: TextView
     private lateinit var hintView: SkipHintView
     private lateinit var seekView: TextView
+
+    /** Compose ile çizilen katman: canlı bilgi çubuğu, kanal listesi, ses/altyazı paneli, hata ekranı */
+    private val ui = PlayerUiState()
+    private lateinit var overlayView: ComposeView
+    private val hideLiveBar = Runnable { ui.liveBarVisible = false }
+    private val commitDigits = Runnable { jumpToNumber() }
+    private var backConsumed = false
+    /** "Baştan izle" ile arşive geçildiyse, Geri tuşuyla dönülecek canlı liste */
+    private var liveBackup: Pair<List<PlayItem>, Int>? = null
+    private var errorItem: PlayItem? = null
+    private var errorPos = 0L
+
+    private val overlayCallbacks = object : OverlayCallbacks {
+        override fun onChannelPick(index: Int) {
+            closePanel()
+            if (index != PlaybackQueue.index && index in PlaybackQueue.items.indices) {
+                PlaybackQueue.index = index
+                playCurrent()
+            } else {
+                showLiveBar()
+            }
+        }
+
+        override fun onRetry() {
+            val item = errorItem ?: current ?: return
+            closePanel()
+            retries = 0
+            if (!item.isLive && errorPos > 0) resumeOverrideMs = errorPos
+            playCurrent()
+        }
+
+        override fun onOpenVlc() {
+            (errorItem ?: current)?.let { openExternal(it) }
+        }
+
+        override fun onClose() {
+            finish()
+        }
+    }
 
     /** Ses kanalı değişince görüntü donmasın diye bulunulan noktaya yeniden konumlan. */
     private var lastAudioOverride: String? = null
@@ -247,6 +291,16 @@ class PlayerActivity : ComponentActivity() {
         }
         root.addView(hintView)
         root.addView(seekView)
+        overlayView = ComposeView(this).apply {
+            layoutParams = FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT,
+            )
+            descendantFocusability = ViewGroup.FOCUS_BLOCK_DESCENDANTS
+            setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
+            setContent { PlayerOverlay(ui, overlayCallbacks) }
+        }
+        root.addView(overlayView)
         setContentView(root)
     }
 
@@ -369,6 +423,11 @@ class PlayerActivity : ComponentActivity() {
         }
 
         subtitleOverlay.setCues(emptyList())
+        // Her yeni içerikte ayarlardaki (ve dizi için kaydedilmiş) ses/altyazı tercihleri yeniden uygulanır
+        p.trackSelectionParameters = trackPreferences(
+            p.trackSelectionParameters.buildUpon().clearOverrides().build()
+        )
+        lastAudioOverride = null
         p.setMediaItem(builder.build(), startPos)
         p.prepare()
         p.playWhenReady = true
@@ -386,7 +445,147 @@ class PlayerActivity : ComponentActivity() {
 
         playerView.setShowFastForwardButton(!item.isLive)
         playerView.setShowRewindButton(!item.isLive)
-        showInfo(item)
+        playerView.useController = !item.isLive
+        if (item.isLive) {
+            playerView.hideController()
+            infoView.visibility = View.GONE
+            val acc = Graph.repo.account?.id
+            if (acc != null && item.channelId != null) Graph.store.addRecentLive(acc, item.channelId)
+            val ch = item.channelId?.let { Graph.repo.cachedChannel(it) }
+            val cached = ch?.let { Graph.repo.peekShortEpg(it.id) }
+            ui.liveBar = liveBarInfo(item, cached, ch?.archive == true)
+            showLiveBar()
+            if (ch != null) {
+                lifecycleScope.launch {
+                    val epg = runCatching { Graph.repo.shortEpg(ch) }.getOrDefault(emptyList())
+                    if (current == item) ui.liveBar = liveBarInfo(item, epg, ch.archive)
+                }
+            }
+        } else {
+            ui.liveBar = null
+            ui.liveBarVisible = false
+            showInfo(item)
+        }
+    }
+
+    private fun liveBarInfo(item: PlayItem, epg: List<EpgItem>?, archive: Boolean): LiveBarInfo {
+        val now = System.currentTimeMillis()
+        val list = epg.orEmpty().filter { it.end > now }
+        val cur = list.firstOrNull { it.start <= now }
+        return LiveBarInfo(
+            num = item.subtitle.orEmpty(),
+            name = item.title,
+            logo = item.logo,
+            quality = currentQuality(),
+            now = cur,
+            next = list.filter { it !== cur }.take(2),
+            archive = archive,
+        )
+    }
+
+    private fun currentQuality(): String? {
+        val v = player?.videoFormat ?: return null
+        if (v.width <= 0 || v.height <= 0) return null
+        return when (qualityLabel(v.width, v.height)) {
+            "Full HD" -> "FHD"
+            else -> qualityLabel(v.width, v.height)
+        }
+    }
+
+    private fun showLiveBar() {
+        ui.liveBar?.let { b -> ui.liveBar = b.copy(quality = currentQuality() ?: b.quality) }
+        ui.liveBarVisible = true
+        handler.removeCallbacks(hideLiveBar)
+        handler.postDelayed(hideLiveBar, 5_000)
+    }
+
+    // ---------------- Katman panelleri ----------------
+
+    private fun openPanel(panel: OverlayPanel) {
+        playerView.hideController()
+        setHint(Hint.NONE)
+        handler.removeCallbacks(hideLiveBar)
+        ui.panel = panel
+        overlayView.descendantFocusability = ViewGroup.FOCUS_AFTER_DESCENDANTS
+        overlayView.requestFocus()
+    }
+
+    private fun closePanel() {
+        ui.panel = OverlayPanel.None
+        overlayView.descendantFocusability = ViewGroup.FOCUS_BLOCK_DESCENDANTS
+        playerView.requestFocus()
+        if (ui.liveBarVisible) {
+            handler.removeCallbacks(hideLiveBar)
+            handler.postDelayed(hideLiveBar, 4_000)
+        }
+    }
+
+    private fun openChannelList() {
+        val items = PlaybackQueue.items
+        if (items.size <= 1) {
+            showLiveBar()
+            return
+        }
+        openPanel(OverlayPanel.Channels(items, PlaybackQueue.index))
+    }
+
+    /** Numara tuşlarıyla yazılan kanala geç. */
+    private fun jumpToNumber() {
+        val digits = ui.digits
+        ui.digits = ""
+        if (digits.isEmpty()) return
+        val target = digits.trimStart('0').ifEmpty { "0" }
+        val idx = PlaybackQueue.items.indexOfFirst { it.subtitle?.trimStart('0')?.ifEmpty { "0" } == target }
+        if (idx < 0) {
+            toast("$digits numaralı kanal bu listede yok")
+        } else if (idx != PlaybackQueue.index) {
+            PlaybackQueue.index = idx
+            playCurrent()
+        }
+    }
+
+    /** Arşivli kanalda şu anki programı baştan aç; Geri tuşu canlı yayına döndürür. */
+    private fun startOverFromArchive() {
+        val item = current ?: return
+        val ch = item.channelId?.let { Graph.repo.cachedChannel(it) }
+        val program = ui.liveBar?.now
+        val url = if (ch != null && program != null) Graph.repo.catchupUrl(ch, program) else null
+        if (ch == null || program == null || url == null) {
+            toast(if (ch?.archive == true) "Bu programın yayın akışı bilgisi yok" else "Bu kanalda arşiv yok")
+            return
+        }
+        liveBackup = PlaybackQueue.items to PlaybackQueue.index
+        PlaybackQueue.items = listOf(
+            PlayItem(
+                title = program.title.ifBlank { ch.name },
+                url = url,
+                isLive = false,
+                subtitle = "${ch.name} · baştan izleniyor (Geri: canlıya dön)",
+                channelId = ch.id,
+                logo = ch.logo,
+            )
+        )
+        PlaybackQueue.index = 0
+        playCurrent()
+    }
+
+    private fun backToLive(): Boolean {
+        val backup = liveBackup ?: return false
+        liveBackup = null
+        PlaybackQueue.items = backup.first
+        PlaybackQueue.index = backup.second
+        playCurrent()
+        return true
+    }
+
+    /** Ses ve altyazı panelini açar (veya açıksa günceller). */
+    private fun openTrackMenu() {
+        if (player == null) return
+        openPanel(OverlayPanel.Tracks(buildTrackMenu()))
+    }
+
+    private fun refreshTrackMenu() {
+        if (ui.panel is OverlayPanel.Tracks) ui.panel = OverlayPanel.Tracks(buildTrackMenu())
     }
 
     private val listener = object : Player.Listener {
@@ -420,6 +619,14 @@ class PlayerActivity : ComponentActivity() {
                 return
             }
             diagnoseAndShow(error, item, p.currentPosition)
+        }
+
+        override fun onTracksChanged(tracks: Tracks) {
+            refreshTrackMenu()
+        }
+
+        override fun onVideoSizeChanged(videoSize: androidx.media3.common.VideoSize) {
+            ui.liveBar?.let { b -> currentQuality()?.let { q -> if (q != b.quality) ui.liveBar = b.copy(quality = q) } }
         }
 
         override fun onCues(cueGroup: CueGroup) {
@@ -468,7 +675,70 @@ class PlayerActivity : ComponentActivity() {
     }
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        // Açık bir panel varsa tuşlar ona gider; Geri paneli kapatır (hata ekranında oynatıcıyı kapatır)
+        if (ui.panel !is OverlayPanel.None) {
+            val isBack = event.keyCode == KeyEvent.KEYCODE_BACK
+            val isMenu = ui.panel is OverlayPanel.Tracks && (event.keyCode == KeyEvent.KEYCODE_MENU ||
+                event.keyCode == KeyEvent.KEYCODE_CAPTIONS || event.keyCode == KeyEvent.KEYCODE_MEDIA_AUDIO_TRACK)
+            if (isBack || isMenu) {
+                if (event.action == KeyEvent.ACTION_UP) {
+                    if (ui.panel is OverlayPanel.Error) finish() else closePanel()
+                }
+                return true
+            }
+            return super.dispatchKeyEvent(event)
+        }
+        if (event.keyCode == KeyEvent.KEYCODE_BACK) {
+            if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) {
+                // Önce açık bilgi çubuğunu kapat, arşivden izlerken canlıya dön
+                if (ui.liveBarVisible && current?.isLive == true) {
+                    ui.liveBarVisible = false
+                    backConsumed = true
+                    return true
+                }
+                if (liveBackup != null && backToLive()) {
+                    backConsumed = true
+                    return true
+                }
+            }
+            if (event.action == KeyEvent.ACTION_UP && backConsumed) {
+                backConsumed = false
+                return true
+            }
+        }
         val item = current
+        if (item != null && item.isLive && event.action == KeyEvent.ACTION_DOWN) {
+            val code = event.keyCode
+            when {
+                code in KeyEvent.KEYCODE_0..KeyEvent.KEYCODE_9 -> {
+                    if (event.repeatCount == 0 && ui.digits.length < 4) ui.digits += (code - KeyEvent.KEYCODE_0).toString()
+                    handler.removeCallbacks(commitDigits)
+                    handler.postDelayed(commitDigits, 1_500)
+                    return true
+                }
+                code == KeyEvent.KEYCODE_DPAD_CENTER || code == KeyEvent.KEYCODE_ENTER || code == KeyEvent.KEYCODE_NUMPAD_ENTER -> {
+                    if (event.repeatCount == 0) {
+                        if (ui.digits.isNotEmpty()) {
+                            handler.removeCallbacks(commitDigits)
+                            jumpToNumber()
+                        } else {
+                            openChannelList()
+                        }
+                    }
+                    return true
+                }
+                code == KeyEvent.KEYCODE_DPAD_LEFT -> {
+                    if (event.repeatCount == 0) {
+                        if (ui.liveBarVisible && ui.liveBar?.archive == true) startOverFromArchive() else showLiveBar()
+                    }
+                    return true
+                }
+                code == KeyEvent.KEYCODE_DPAD_RIGHT || code == KeyEvent.KEYCODE_INFO || code == KeyEvent.KEYCODE_GUIDE -> {
+                    if (event.repeatCount == 0) showLiveBar()
+                    return true
+                }
+            }
+        }
         // Dizi/film: sağ-sol ve ileri-geri tuşları birikimli sarar (basılı tutunca 30 sn adım)
         if (item != null && !item.isLive && event.action == KeyEvent.ACTION_DOWN) {
             val controllerVisible = playerView.isControllerFullyVisible
@@ -519,11 +789,11 @@ class PlayerActivity : ComponentActivity() {
                 // Kumandada varsa: menü / altyazı / ses tuşları her zaman menüyü açar
                 KeyEvent.KEYCODE_MENU, KeyEvent.KEYCODE_CAPTIONS,
                 KeyEvent.KEYCODE_MEDIA_AUDIO_TRACK, KeyEvent.KEYCODE_SETTINGS -> {
-                    showTrackDialog(); return true
+                    openTrackMenu(); return true
                 }
                 // Dizi/filmde kontroller kapalıyken aşağı tuşu ses ve altyazı menüsünü açar
                 KeyEvent.KEYCODE_DPAD_DOWN -> if (!item.isLive && !playerView.isControllerFullyVisible) {
-                    showTrackDialog(); return true
+                    openTrackMenu(); return true
                 }
             }
         }
@@ -622,16 +892,15 @@ class PlayerActivity : ComponentActivity() {
         if (hint != Hint.NEXT) setHint(Hint.NEXT)
     }
 
-    /** Ses dili ve altyazı seçimi için büyük, kumandayla kolay kullanılan menü. */
-    private fun showTrackDialog() {
-        val p = player ?: return
-        val labels = mutableListOf<String>()
-        val actions = mutableListOf<(() -> Unit)?>()
+    /** Ses ve altyazı paneli içeriği: mevcut parçalar, seçili olanlar ve dizi başına hatırlama. */
+    private fun buildTrackMenu(): TrackMenuData {
+        val p = player!!
+        val cur = current
+        val store = Graph.store
+        val seriesId = cur?.meta?.takeIf { it.kind == "series" }?.id
 
-        fun add(label: String, action: (() -> Unit)?) {
-            labels += label
-            actions += action
-        }
+        fun langOf(f: Format): String? = f.language?.takeIf { it.isNotBlank() && it != "und" }
+            ?.substringBefore('-')?.lowercase(Locale.ROOT)
 
         fun select(group: Tracks.Group, index: Int, type: Int) {
             p.trackSelectionParameters = p.trackSelectionParameters.buildUpon()
@@ -640,106 +909,129 @@ class PlayerActivity : ComponentActivity() {
                 .build()
         }
 
-        val groups = p.currentTracks.groups
-
-        val cur = current
-        if (cur != null && isEpisode(cur)) {
-            add("BÖLÜM", null)
-            add("     İntroyu geç (+${Graph.store.introSkipSec} sn)") { skipIntro() }
-            if (hasNext()) add("     Sonraki bölüme geç") { goNext() }
+        fun rememberChoice(audio: String?, sub: String?) {
+            if (seriesId == null) return
+            val saved = store.seriesTracks(seriesId) ?: return
+            store.setSeriesTracks(seriesId, audio ?: saved.first, sub ?: saved.second)
         }
 
-        // ---- Ses ----
-        val audio = groups.filter { it.type == C.TRACK_TYPE_AUDIO }
-        add("SES DİLİ", null)
-        var audioCount = 0
-        audio.forEachIndexed { gi, g ->
+        val groups = p.currentTracks.groups
+
+        val audio = mutableListOf<TrackChoice>()
+        groups.filter { it.type == C.TRACK_TYPE_AUDIO }.forEachIndexed { gi, g ->
             for (i in 0 until g.length) {
                 if (!g.isTrackSupported(i)) continue
                 val f = g.getTrackFormat(i)
-                val parts = mutableListOf<String>()
-                parts += f.label?.takeIf { it.isNotBlank() } ?: languageName(f.language) ?: "Ses ${gi + 1}"
-                languageName(f.language)?.let { if (it != parts[0]) parts += it }
-                codecName(f.sampleMimeType)?.let { parts += it }
-                channelsLabel(f.channelCount)?.let { parts += it }
-                val mark = if (g.isTrackSelected(i)) "✓  " else "     "
-                add(mark + parts.joinToString(" · ")) { select(g, i, C.TRACK_TYPE_AUDIO) }
-                audioCount++
+                val name = languageName(f.language)
+                val title = f.label?.takeIf { it.isNotBlank() } ?: name ?: "Ses ${gi + 1}"
+                val sub = listOfNotNull(
+                    name?.takeIf { it != title },
+                    codecName(f.sampleMimeType),
+                    channelsLabel(f.channelCount),
+                ).joinToString(" · ")
+                audio += TrackChoice(title, sub, g.isTrackSelected(i)) {
+                    select(g, i, C.TRACK_TYPE_AUDIO)
+                    rememberChoice(langOf(f), null)
+                }
             }
         }
-        if (audioCount == 0) add("     Bu içerikte ses seçeneği yok", null)
 
-        // ---- Altyazı ----
-        val text = groups.filter { it.type == C.TRACK_TYPE_TEXT }
-        val anySubSelected = text.any { it.isSelected }
-        add("ALTYAZI", null)
-        add((if (!anySubSelected) "✓  " else "     ") + "Kapalı") {
+        val textGroups = groups.filter { it.type == C.TRACK_TYPE_TEXT }
+        val anySub = textGroups.any { it.isSelected }
+        val subs = mutableListOf<TrackChoice>()
+        subs += TrackChoice("Kapalı", "Altyazı gösterme", !anySub) {
             p.trackSelectionParameters = p.trackSelectionParameters.buildUpon()
                 .clearOverridesOfType(C.TRACK_TYPE_TEXT)
                 .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true)
                 .build()
+            rememberChoice(null, "off")
+            refreshTrackMenu()
         }
-        var textCount = 0
-        text.forEachIndexed { gi, g ->
+        textGroups.forEachIndexed { gi, g ->
             for (i in 0 until g.length) {
                 if (!g.isTrackSupported(i)) continue
                 val f = g.getTrackFormat(i)
                 val name = languageName(f.language)
                 val label = f.label?.takeIf { it.isNotBlank() }
-                val title = when {
-                    name != null && label != null && label != name -> "$name ($label)"
-                    name != null -> name
-                    label != null -> label
-                    else -> "Altyazı ${gi + 1}"
+                val title = name ?: label ?: "Altyazı ${gi + 1}"
+                val mime = if (f.sampleMimeType == "application/x-media3-cues") f.codecs else f.sampleMimeType
+                val sub = listOfNotNull(label?.takeIf { it != title }, codecName(mime)).joinToString(" · ")
+                subs += TrackChoice(title, sub, g.isTrackSelected(i)) {
+                    select(g, i, C.TRACK_TYPE_TEXT)
+                    rememberChoice(null, langOf(f))
                 }
-                val mark = if (g.isTrackSelected(i)) "✓  " else "     "
-                add(mark + title) { select(g, i, C.TRACK_TYPE_TEXT) }
-                textCount++
             }
         }
-        if (textCount == 0) add("     Bu içerikte altyazı yok", null)
 
-        trackDialog = AlertDialog.Builder(this, android.R.style.Theme_Material_Dialog_Alert)
-            .setTitle("Ses ve Altyazı")
-            .setItems(labels.toTypedArray()) { dialog, which ->
-                val action = actions[which]
-                dialog.dismiss()
-                if (action != null) {
-                    action()
-                    Toast.makeText(this, labels[which].trim().removePrefix("✓").trim() + " seçildi", Toast.LENGTH_SHORT).show()
-                } else {
-                    // Başlık satırına basıldıysa menüyü yeniden aç
-                    handler.post { showTrackDialog() }
+        val actions = mutableListOf<Pair<String, () -> Unit>>()
+        if (cur != null && isEpisode(cur)) {
+            actions += "İntroyu geç (+${store.introSkipSec} sn)" to { closePanel(); skipIntro() }
+            if (hasNext()) actions += "Sonraki bölüm" to { closePanel(); goNext() }
+        }
+
+        return TrackMenuData(
+            header = cur?.let { c -> listOfNotNull(c.meta?.title?.takeIf { it != c.title }, c.title).joinToString(" · ") }.orEmpty(),
+            audio = audio,
+            subs = subs,
+            size = store.subtitleSize,
+            onSize = { size ->
+                store.subtitleSize = size
+                applySubtitleStyle()
+                refreshTrackMenu()
+            },
+            rememberOn = seriesId?.let { store.seriesTracks(it) != null },
+            onRemember = { on ->
+                if (seriesId != null) {
+                    if (on) {
+                        var a: String? = null
+                        var t: String? = "off"
+                        for (g in p.currentTracks.groups) for (i in 0 until g.length) {
+                            if (!g.isTrackSelected(i)) continue
+                            val f = g.getTrackFormat(i)
+                            if (g.type == C.TRACK_TYPE_AUDIO) a = langOf(f)
+                            if (g.type == C.TRACK_TYPE_TEXT) t = langOf(f) ?: t
+                        }
+                        store.setSeriesTracks(seriesId, a, t)
+                        toast("Bu dizinin sonraki bölümleri aynı ses ve altyazıyla açılacak")
+                    } else {
+                        store.clearSeriesTracks(seriesId)
+                    }
+                    refreshTrackMenu()
                 }
-            }
-            .setNegativeButton("Kapat", null)
-            .show()
+            },
+            actions = actions,
+        )
     }
 
     // ---------------- Hata teşhisi ----------------
 
-    private var errorDialog: AlertDialog? = null
-    private var trackDialog: AlertDialog? = null
+    private class Diag(val title: String, val message: String, val retryable: Boolean, val detail: String)
 
-    /** Sunucunun bu adreste gerçekte ne gönderdiğine bakar ve anlaşılır bir mesaj gösterir. */
+    /** Sunucunun bu adreste gerçekte ne gönderdiğine bakar ve anlaşılır bir hata ekranı gösterir. */
     private fun diagnoseAndShow(error: PlaybackException, item: PlayItem, positionMs: Long) {
-        if (errorDialog?.isShowing == true) return
+        if (ui.panel is OverlayPanel.Error) return
         val ioError = error.errorCode in 2000..2999
+        val attempts = retries
         lifecycleScope.launch {
-            val diagnosis = withContext(Dispatchers.IO) {
+            val diag = withContext(Dispatchers.IO) {
                 try {
                     probeUrl(item.url, ioError)
                 } catch (e: Exception) {
-                    "Sunucuya ulaşılamadı: ${e.friendly()}"
+                    Diag(
+                        "Sunucuya ulaşılamadı",
+                        "Sağlayıcının sunucusu şu an yanıt vermiyor (${e.friendly()}). İnternet bağlantınızı kontrol edip tekrar deneyin.",
+                        true,
+                        "bağlantı yok",
+                    )
                 }
             }
             if (isFinishing || isDestroyed) return@launch
-            showErrorDialog(error, diagnosis, item, positionMs)
+            showErrorPanel(error, diag, item, positionMs, attempts)
         }
     }
 
     /** Sunucu dosyanın ortasından okumaya (sarma için gerekli) izin veriyor mu? */
-    private fun probeRange(url: String, total: Long): String {
+    private fun probeRange(url: String, total: Long): Pair<String, String> {
         val start = if (total > 20_000_000) total / 2 else 5_000_000L
         val req = Request.Builder()
             .url(url)
@@ -749,23 +1041,20 @@ class PlayerActivity : ComponentActivity() {
         Graph.repo.http.newCall(req).execute().use { r ->
             return when {
                 r.code == 206 ->
-                    "Sunucu dosyayı sorunsuz veriyor; oynatma sırasında bağlantı geçici olarak kesilmiş. " +
-                        "\"Tekrar dene\" ile kaldığınız yerden devam edebilirsiniz."
+                    ("Sunucu dosyayı sorunsuz veriyor; oynatma sırasında bağlantı geçici olarak kesilmiş. " +
+                        "Genelde bir kez daha denemek yeter.") to "Range destekli (206)"
                 r.code == 200 ->
-                    "Sunucu bu dosyada ortadan okumayı desteklemiyor. Bu yüzden ileri/geri sarma ve " +
-                        "intro atlama bağlantıyı koparabiliyor. Baştan izlemek sorun çıkarmaz; " +
-                        "sarmanız gerekirse VLC'de açmayı deneyin."
+                    ("Sağlayıcının sunucusu bu dosyada ileri-geri sarmayı tam desteklemiyor; sarma ve intro atlama " +
+                        "bağlantıyı koparabiliyor. Tekrar denemek çoğu zaman yeter; olmazsa VLC ile açın.") to "HTTP 200 (Range yok)"
                 r.code == 401 || r.code == 403 ->
-                    "Sunucu bağlantıyı reddetti (HTTP ${r.code}). Aynı anda izleme sınırı dolmuş olabilir; " +
-                        "biraz bekleyip \"Tekrar dene\"ye basın."
+                    ("Sunucu bağlantıyı reddetti. Aynı anda izleme sınırı dolmuş olabilir; biraz bekleyip tekrar deneyin.") to "Range HTTP ${r.code}"
                 else ->
-                    "Sunucu dosyanın ortasından okuma isteğine hata verdi (HTTP ${r.code}). " +
-                        "Bağlantı sağlayıcı tarafında kesiliyor olabilir."
+                    ("Sunucu dosyanın ortasından okuma isteğine hata verdi; bağlantı sağlayıcı tarafında kesiliyor olabilir.") to "Range HTTP ${r.code}"
             }
         }
     }
 
-    private fun probeUrl(url: String, ioError: Boolean): String {
+    private fun probeUrl(url: String, ioError: Boolean): Diag {
         val req = Request.Builder()
             .url(url)
             .header("User-Agent", USER_AGENT)
@@ -774,12 +1063,22 @@ class PlayerActivity : ComponentActivity() {
         Graph.repo.http.newCall(req).execute().use { r ->
             val code = r.code
             when {
-                code == 401 || code == 403 ->
-                    return "Sunucu erişimi reddetti (HTTP $code). Bu genellikle aynı anda izleme sınırı dolduğunda " +
-                        "(başka bir cihazda yayın açıkken) ya da abonelikte bir sorun olduğunda olur."
-                code == 404 -> return "Dosya sunucuda bulunamadı (HTTP 404). Sağlayıcı bu içeriği kaldırmış olabilir."
-                code == 429 || code == 509 -> return "Sunucu çok fazla istek/bağlantı olduğunu bildirdi (HTTP $code). Birkaç dakika sonra deneyin."
-                code >= 400 -> return "Sunucu hata döndürdü (HTTP $code)."
+                code == 401 || code == 403 -> return Diag(
+                    "Sunucu erişimi reddetti",
+                    "Bu genellikle aynı anda izleme sınırı dolduğunda (başka bir cihazda yayın açıkken) ya da abonelikte bir sorun olduğunda olur. Diğer cihazı kapatıp tekrar deneyin.",
+                    false, "HTTP $code",
+                )
+                code == 404 -> return Diag(
+                    "İçerik sunucuda bulunamadı",
+                    "Sağlayıcı bu içeriği kaldırmış ya da taşımış olabilir.",
+                    false, "HTTP 404",
+                )
+                code == 429 || code == 509 -> return Diag(
+                    "Sunucu şu an meşgul",
+                    "Sunucu çok fazla bağlantı olduğunu bildirdi. Birkaç dakika sonra tekrar deneyin.",
+                    true, "HTTP $code",
+                )
+                code >= 400 -> return Diag("Sunucu hata verdi", "Sağlayıcının sunucusu bu içerik için hata döndürdü.", true, "HTTP $code")
             }
             val ctype = r.header("Content-Type").orEmpty()
             val total = r.header("Content-Range")?.substringAfter('/')?.toLongOrNull()
@@ -799,27 +1098,33 @@ class PlayerActivity : ComponentActivity() {
                 b.size >= offset + sig.size && sig.indices.all { (b[offset + it].toInt() and 0xFF) == sig[it] }
 
             val format = when {
-                startsWith(0x1A, 0x45, 0xDF, 0xA3) -> "MKV/WebM" to true
+                startsWith(0x1A, 0x45, 0xDF, 0xA3) -> "MKV" to true
                 startsWith(0x66, 0x74, 0x79, 0x70, offset = 4) -> "MP4" to true
                 startsWith(0x52, 0x49, 0x46, 0x46) && startsWith(0x41, 0x56, 0x49, offset = 8) -> "AVI" to true
                 b.isNotEmpty() && (b[0].toInt() and 0xFF) == 0x47 && (b.size < 189 || (b[188].toInt() and 0xFF) == 0x47) -> "MPEG-TS" to true
                 startsWith(0x46, 0x4C, 0x56) -> "FLV" to true
-                startsWith(0x00, 0x00, 0x01, 0xBA) -> "MPEG-PS (VOB/MPG)" to true
+                startsWith(0x00, 0x00, 0x01, 0xBA) -> "MPEG-PS" to true
                 startsWith(0x30, 0x26, 0xB2, 0x75) -> "WMV/ASF" to false
-                startsWith(0x2E, 0x52, 0x4D, 0x46) -> "RealMedia (RM/RMVB)" to false
+                startsWith(0x2E, 0x52, 0x4D, 0x46) -> "RealMedia" to false
                 else -> null
             }
             if (format != null) {
                 if (format.second && ioError) {
-                    // Dosya sağlam görünüyor; sorun bağlantıda. Sarma desteğini de kontrol et.
-                    return "Bağlantı hatası: oynatıcı veriyi indirirken sunucuyla bağlantı kesildi.\n\n" +
-                        probeRange(url, total)
+                    val (msg, rangeInfo) = probeRange(url, total)
+                    return Diag("Sunucuyla bağlantı koptu", msg, true, "${format.first} · $rangeInfo")
                 }
                 return if (format.second) {
-                    "Dosya ${format.first} türünde; bu tür destekleniyor ama içerik açılamadı. " +
-                        "Dosya bozuk ya da yarım yüklenmiş olabilir. VLC'de açmayı deneyin."
+                    Diag(
+                        "Dosya açılamadı",
+                        "Dosya ${format.first} türünde; bu tür destekleniyor ama içerik açılamadı. Dosya bozuk ya da yarım yüklenmiş olabilir. VLC'de açmayı deneyin.",
+                        false, format.first,
+                    )
                 } else {
-                    "Dosya ${format.first} türünde. Uygulamanın oynatıcısı bu eski türü desteklemiyor; VLC'de açabilirsiniz."
+                    Diag(
+                        "Bu dosya türü desteklenmiyor",
+                        "Dosya ${format.first} türünde. Uygulamanın oynatıcısı bu eski türü açamıyor; VLC'de açabilirsiniz.",
+                        false, format.first,
+                    )
                 }
             }
 
@@ -831,37 +1136,51 @@ class PlayerActivity : ComponentActivity() {
                     .replace(Regex("<[^>]*>"), " ")
                     .replace(Regex("\\s+"), " ")
                     .trim()
-                    .take(180)
-                return if (snippet.isBlank()) {
-                    "Sunucu video yerine boş bir yanıt gönderdi. Bağlantı sınırı dolmuş ya da dosya sunucuda eksik olabilir."
-                } else {
-                    "Sunucu video yerine şu yazıyı gönderdi:\n\"$snippet\"\n\n" +
-                        "Bu genellikle bağlantı sınırının dolduğu, hesabın askıya alındığı ya da dosyanın sunucuda olmadığı anlamına gelir."
-                }
+                    .take(160)
+                return Diag(
+                    "Sunucu video göndermedi",
+                    if (snippet.isBlank()) "Sunucu boş bir yanıt gönderdi. Bağlantı sınırı dolmuş ya da dosya sunucuda eksik olabilir."
+                    else "Sunucunun yanıtı: \"$snippet\"\nBu genellikle bağlantı sınırının dolduğu ya da dosyanın sunucuda olmadığı anlamına gelir.",
+                    true, "yazı yanıtı · ${ctype.ifBlank { "tür yok" }}",
+                )
             }
             if (total in 0L..20_000L) {
-                return "Sunucu yalnızca $total baytlık bir yanıt gönderdi; bu bir video değil. " +
-                    "Bağlantı sınırı dolmuş ya da dosya sunucuda eksik olabilir."
+                return Diag(
+                    "Sunucu video göndermedi",
+                    "Sunucu yalnızca $total baytlık bir yanıt gönderdi. Bağlantı sınırı dolmuş ya da dosya sunucuda eksik olabilir.",
+                    true, "$total bayt",
+                )
             }
-            return "Dosyanın türü tanınamadı (sunucunun bildirdiği tür: ${ctype.ifBlank { "yok" }}). VLC'de açmayı deneyin."
+            return Diag(
+                "Dosya türü tanınamadı",
+                "Sunucunun gönderdiği dosya tanınamadı. VLC'de açmayı deneyin.",
+                false, ctype.ifBlank { "tür yok" },
+            )
         }
     }
 
-    private fun showErrorDialog(error: PlaybackException, diagnosis: String, item: PlayItem, positionMs: Long) {
-        trackDialog?.dismiss()
-        trackDialog = null
-        errorDialog = AlertDialog.Builder(this, android.R.style.Theme_Material_Dialog_Alert)
-            .setTitle("Oynatılamadı")
-            .setMessage("$diagnosis\n\nHata kodu: ${error.errorCodeName}")
-            .setPositiveButton("VLC'de aç") { _, _ -> openExternal(item) }
-            .setNeutralButton("Tekrar dene") { _, _ ->
-                retries = 0
-                if (!item.isLive && positionMs > 0) resumeOverrideMs = positionMs
-                playCurrent()
-            }
-            .setNegativeButton("Kapat") { _, _ -> finish() }
-            .setOnCancelListener { finish() }
-            .show()
+    private fun showErrorPanel(error: PlaybackException, diag: Diag, item: PlayItem, positionMs: Long, attempts: Int) {
+        errorItem = item
+        errorPos = positionMs
+        val host = runCatching { Uri.parse(item.url).host }.getOrNull()
+        val tech = listOfNotNull(error.errorCodeName.removePrefix("ERROR_CODE_"), diag.detail, host).joinToString(" · ")
+        player?.pause()
+        openPanel(
+            OverlayPanel.Error(
+                ErrorInfo(
+                    title = diag.title,
+                    message = diag.message,
+                    attempts = attempts,
+                    positionMs = positionMs,
+                    durationMs = player?.duration?.takeIf { it > 0 } ?: 0L,
+                    tech = tech,
+                    autoRetry = diag.retryable,
+                    isLive = item.isLive,
+                    itemTitle = item.meta?.title ?: item.title,
+                    itemSubtitle = if (item.meta?.title != null && item.meta.title != item.title) item.title else item.subtitle,
+                )
+            )
+        )
     }
 
     /** İçeriği VLC'de (yoksa başka bir video oynatıcıda) açar. */
@@ -966,7 +1285,18 @@ class PlayerActivity : ComponentActivity() {
             b.setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
                 .setPreferredTextLanguages(*langs.distinct().toTypedArray())
         }
-        if (store.audioMode == "tr") b.setPreferredAudioLanguages("tr")
+        if (store.audioMode == "tr") b.setPreferredAudioLanguages("tr") else b.setPreferredAudioLanguages()
+        // Bu dizi için "hep bu seçimi kullan" açıksa kayıtlı seçim her şeyin önüne geçer
+        val m = current?.meta
+        val saved = if (m?.kind == "series") store.seriesTracks(m.id) else null
+        if (saved != null) {
+            saved.first?.let { b.setPreferredAudioLanguages(it) }
+            when (val sub = saved.second) {
+                null -> Unit
+                "off" -> b.setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true)
+                else -> b.setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false).setPreferredTextLanguages(sub)
+            }
+        }
         return b.build()
     }
 

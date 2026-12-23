@@ -8,6 +8,7 @@ import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.io.IOException
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 
 /** Seçili hesabın içeriğini yükler ve bellekte önbellekler. */
@@ -63,7 +64,12 @@ class Repository(private val store: Store) {
         }
     }
 
+    private class Timed(val at: Long, val items: List<EpgItem>)
+    private val shortEpgCache = ConcurrentHashMap<String, Timed>()
+    private val fullEpgCache = ConcurrentHashMap<String, Timed>()
+
     private fun clearCacheLocked() {
+        shortEpgCache.clear(); fullEpgCache.clear()
         liveCats = null; live = null
         vodCats = null; movies = null
         seriesCats = null; seriesList = null
@@ -119,10 +125,49 @@ class Repository(private val store: Store) {
         }
     }
 
+    /** Şimdiki ve sonraki birkaç program (5 dk önbellekli). */
     suspend fun shortEpg(channel: LiveChannel): List<EpgItem> {
         val a = api ?: return emptyList()
         if (account?.type != AccountType.XTREAM) return emptyList()
-        return a.shortEpg(channel.id)
+        val now = System.currentTimeMillis()
+        shortEpgCache[channel.id]?.let { c ->
+            if (now - c.at < 5 * 60_000 && c.items.none { it.end < now }) return c.items
+        }
+        val list = a.shortEpg(channel.id)
+        shortEpgCache[channel.id] = Timed(now, list)
+        return list
+    }
+
+    /** Önbellekte varsa beklemeden döndürür. */
+    fun peekShortEpg(channelId: String): List<EpgItem>? {
+        val now = System.currentTimeMillis()
+        return shortEpgCache[channelId]?.items?.filter { it.end > now }
+    }
+
+    /** Geçmiş günler dahil tam yayın akışı (15 dk önbellekli). */
+    suspend fun fullEpg(channel: LiveChannel): List<EpgItem> {
+        val a = api ?: return emptyList()
+        if (account?.type != AccountType.XTREAM) return emptyList()
+        val now = System.currentTimeMillis()
+        fullEpgCache[channel.id]?.let { if (now - it.at < 15 * 60_000) return it.items }
+        val list = a.fullEpg(channel.id)
+        fullEpgCache[channel.id] = Timed(now, list)
+        return list
+    }
+
+    fun cachedChannel(id: String): LiveChannel? = live?.firstOrNull { it.id == id }
+
+    /** Bu program arşivden izlenebilir mi? */
+    fun canCatchup(channel: LiveChannel, item: EpgItem, now: Long = System.currentTimeMillis()): Boolean {
+        if (account?.type != AccountType.XTREAM || !channel.archive) return false
+        val days = if (channel.archiveDays > 0) channel.archiveDays else 3
+        return item.start < now && item.start >= now - days * 86_400_000L
+    }
+
+    fun catchupUrl(channel: LiveChannel, item: EpgItem): String? {
+        if (!canCatchup(channel, item)) return null
+        val end = minOf(item.end, System.currentTimeMillis())
+        return api?.catchupUrl(channel.id, item.start, end)
     }
 
     // ---------- M3U ----------

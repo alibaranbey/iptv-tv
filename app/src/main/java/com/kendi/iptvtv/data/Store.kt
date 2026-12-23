@@ -148,6 +148,49 @@ class Store(context: Context) {
             prefs.edit().putString(scoped("lastSubtitleLang"), value).apply()
         }
 
+    /** Canlı TV ekranında seçili kanalın sessiz önizlemesi */
+    var livePreview: Boolean
+        get() = prefs.getBoolean("livePreview", true)
+        set(value) {
+            prefs.edit().putBoolean("livePreview", value).apply()
+        }
+
+    // ---------- Dizi başına ses/altyazı seçimi ----------
+    /** Kayıtlı seçim: ilk değer ses dili, ikinci altyazı dili ("off" = kapalı). Kayıt yoksa null. */
+    fun seriesTracks(seriesId: String): Pair<String?, String?>? {
+        val raw = prefs.getString(scoped("tracks:$seriesId"), null) ?: return null
+        val o = runCatching { JSONObject(raw) }.getOrNull() ?: return null
+        return o.optString("a").ifBlank { null } to o.optString("s").ifBlank { null }
+    }
+
+    fun setSeriesTracks(seriesId: String, audio: String?, subtitle: String?) {
+        val o = JSONObject().put("a", audio ?: "").put("s", subtitle ?: "")
+        prefs.edit().putString(scoped("tracks:$seriesId"), o.toString()).apply()
+    }
+
+    fun clearSeriesTracks(seriesId: String) {
+        prefs.edit().remove(scoped("tracks:$seriesId")).apply()
+    }
+
+    // ---------- Son izlenen kanallar ----------
+    private fun loadRecentLive(): List<String> {
+        val arr = runCatching { JSONArray(prefs.getString(scoped("recentLive"), "[]") ?: "[]") }.getOrDefault(JSONArray())
+        return (0 until arr.length()).mapNotNull { arr.optString(it).takeIf { s -> s.isNotBlank() } }
+    }
+
+    private val recent = MutableStateFlow(loadRecentLive())
+    /** "hesapId|kanalId" biçiminde, en yeni başta */
+    val recentLive: StateFlow<List<String>> = recent
+
+    fun addRecentLive(accountId: String, channelId: String) {
+        val key = "$accountId|$channelId"
+        val list = (listOf(key) + recent.value.filter { it != key }).take(20)
+        recent.value = list
+        val arr = JSONArray()
+        list.forEach { arr.put(it) }
+        prefs.edit().putString(scoped("recentLive"), arr.toString()).apply()
+    }
+
     // ---------- Favoriler ----------
     // ---------- Profiller ----------
     fun profiles(): List<Profile> {
@@ -184,6 +227,7 @@ class Store(context: Context) {
         activeProfileId = if (profiles().any { it.id == id }) id else DEFAULT_PROFILE
         favs.value = loadFavorites()
         hist.value = loadHistory()
+        recent.value = loadRecentLive()
     }
 
     fun addProfile(name: String): Profile {

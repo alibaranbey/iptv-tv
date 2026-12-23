@@ -421,6 +421,7 @@ fun SettingsScreen(nav: Nav) {
     var subtitle by remember { mutableStateOf(store.subtitleMode) }
     var audio by remember { mutableStateOf(store.audioMode) }
     var audioCompat by remember { mutableStateOf(store.audioCompat) }
+    var livePreview by remember { mutableStateOf(store.livePreview) }
     var subSize by remember { mutableStateOf(store.subtitleSize) }
     var introSec by remember { mutableStateOf(store.introSkipSec) }
     var nextMode by remember { mutableStateOf(store.nextMode) }
@@ -468,6 +469,15 @@ fun SettingsScreen(nav: Nav) {
                     scope.launch { repo.clearCache() }
                 }
             }
+        }
+
+        Spacer(Modifier.height(32.dp))
+        Text("Canlı TV önizleme", fontWeight = FontWeight.SemiBold)
+        Text("Kanal listesinde seçili kanal sağdaki küçük pencerede sessiz oynar. Sağlayıcınız tek bağlantıya izin veriyorsa ve sorun yaşarsanız kapatın.", color = Muted)
+        Spacer(Modifier.height(12.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            TvButton("Açık", selected = livePreview) { livePreview = true; store.livePreview = true }
+            TvButton("Kapalı", selected = !livePreview) { livePreview = false; store.livePreview = false }
         }
 
         Spacer(Modifier.height(32.dp))

@@ -58,6 +58,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.kendi.iptvtv.data.CAT_ALL
 import com.kendi.iptvtv.data.CAT_FAV
+import com.kendi.iptvtv.data.CAT_RECENT
 import com.kendi.iptvtv.data.Category
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
@@ -385,9 +386,16 @@ fun CategoryColumn(
     onQueryChange: (String) -> Unit,
     selectedFocus: FocusRequester,
     modifier: Modifier = Modifier,
+    recentCount: Int? = null,
 ) {
-    val all = remember(categories) {
-        listOf(Category(CAT_ALL, "Tümü"), Category(CAT_FAV, "Favoriler")) + categories
+    val hasRecent = recentCount != null
+    val all = remember(categories, hasRecent) {
+        val head = if (hasRecent) {
+            listOf(Category(CAT_RECENT, "Son izlenenler"), Category(CAT_FAV, "Favoriler"), Category(CAT_ALL, "Tümü"))
+        } else {
+            listOf(Category(CAT_ALL, "Tümü"), Category(CAT_FAV, "Favoriler"))
+        }
+        head + categories
     }
     Column(modifier) {
         Text(title, style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
@@ -402,6 +410,7 @@ fun CategoryColumn(
                 val count = when (cat.id) {
                     CAT_ALL -> totalCount
                     CAT_FAV -> favCount
+                    CAT_RECENT -> recentCount ?: 0
                     else -> counts[cat.id] ?: 0
                 }
                 val isSelected = cat.id == selected

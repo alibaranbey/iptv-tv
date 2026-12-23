@@ -1,5 +1,8 @@
 package com.kendi.iptvtv.ui
 
+import android.content.Context
+import android.widget.Toast
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -7,6 +10,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -17,11 +21,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.LinearProgressIndicator
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -36,16 +36,20 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import com.kendi.iptvtv.Graph
 import com.kendi.iptvtv.data.CAT_ALL
 import com.kendi.iptvtv.data.CAT_FAV
+import com.kendi.iptvtv.data.CAT_RECENT
 import com.kendi.iptvtv.data.Category
 import com.kendi.iptvtv.data.EpgItem
 import com.kendi.iptvtv.data.LiveChannel
@@ -69,43 +73,121 @@ fun LiveScreen() {
     }
 }
 
+fun LiveChannel.toPlayItem() = PlayItem(
+    title = name,
+    url = url,
+    isLive = true,
+    subtitle = num.toString(),
+    channelId = id,
+    logo = logo,
+)
+
+/** Arşivdeki bir programı açar. */
+fun Context.playArchive(channel: LiveChannel, item: EpgItem) {
+    val url = Graph.repo.catchupUrl(channel, item)
+    if (url == null) {
+        Toast.makeText(this, "Bu program arşivde yok.", Toast.LENGTH_SHORT).show()
+        return
+    }
+    play(
+        listOf(
+            PlayItem(
+                title = item.title.ifBlank { channel.name },
+                url = url,
+                isLive = false,
+                subtitle = "${channel.name} · ${formatDayShort(item.start)} ${formatTime(item.start)}",
+                channelId = channel.id,
+                logo = channel.logo,
+            )
+        ),
+        0,
+    )
+}
+
 @Composable
 private fun LiveContent(categories: List<Category>, channels: List<LiveChannel>) {
     val context = LocalContext.current
     val store = Graph.store
     val accountId = Graph.repo.account?.id.orEmpty()
     val favs by store.favorites.collectAsState()
+    val recents by store.recentLive.collectAsState()
 
     var selectedCat by rememberSaveable { mutableStateOf(CAT_ALL) }
     var query by rememberSaveable { mutableStateOf("") }
-    var focused by remember { mutableStateOf<LiveChannel?>(null) }
+    var focusedId by rememberSaveable { mutableStateOf<String?>(null) }
+    var guide by rememberSaveable { mutableStateOf(false) }
+    var restoreFocus by remember { mutableStateOf(false) }
     val listState = rememberLazyListState()
     val catFocus = rememberInitialFocus()
+    val rowFocus = remember { FocusRequester() }
 
+    val byId = remember(channels) { channels.associateBy { it.id } }
+    val recentList = remember(recents, byId, accountId) {
+        recents.mapNotNull { k -> if (k.substringBefore('|') == accountId) byId[k.substringAfter('|')] else null }
+    }
     val counts = remember(channels) { channels.groupingBy { it.categoryId }.eachCount() }
     val favCount = remember(channels, favs) { channels.count { favKey("live", accountId, it.id) in favs } }
-    val list = remember(channels, selectedCat, query, favs) {
+    val list = remember(channels, selectedCat, query, favs, recentList) {
         val base = when (selectedCat) {
             CAT_ALL -> channels
             CAT_FAV -> channels.filter { favKey("live", accountId, it.id) in favs }
+            CAT_RECENT -> recentList
             else -> channels.filter { it.categoryId == selectedCat }
         }
         val q = query.trim()
         if (q.isEmpty()) base else base.filter { it.name.contains(q, ignoreCase = true) }
     }
     val catName = when (selectedCat) {
-        CAT_ALL -> "Tüm kanallar"
+        CAT_ALL -> "Tümü"
         CAT_FAV -> "Favoriler"
+        CAT_RECENT -> "Son izlenenler"
         else -> categories.firstOrNull { it.id == selectedCat }?.name ?: ""
     }
+    val focused = focusedId?.let { id -> list.firstOrNull { it.id == id } } ?: list.firstOrNull()
 
-    LaunchedEffect(selectedCat, query) { listState.scrollToItem(0) }
+    fun playAt(index: Int) {
+        if (index in list.indices) context.play(list.map { it.toPlayItem() }, index)
+    }
+
+    if (guide) {
+        BackHandler {
+            guide = false
+            restoreFocus = true
+        }
+        EpgGuide(
+            channels = list,
+            startIndex = list.indexOf(focused).coerceAtLeast(0),
+            onPlayLive = { playAt(it) },
+            onPlayArchive = { ch, item -> context.playArchive(ch, item) },
+            onSelectChannel = { focusedId = it.id },
+        )
+        return
+    }
+
+    // Kategori veya arama değişince listenin başına dön (rehberden dönüşte değil)
+    val filterKey = "$selectedCat|$query"
+    var appliedFilter by rememberSaveable { mutableStateOf(filterKey) }
+    LaunchedEffect(filterKey) {
+        if (appliedFilter != filterKey) {
+            appliedFilter = filterKey
+            listState.scrollToItem(0)
+        }
+    }
+    LaunchedEffect(restoreFocus) {
+        if (restoreFocus) {
+            val idx = list.indexOf(focused)
+            if (idx >= 0) listState.scrollToItem((idx - 2).coerceAtLeast(0))
+            delay(150)
+            runCatching { rowFocus.requestFocus() }
+            restoreFocus = false
+        }
+    }
 
     Row(
         Modifier
             .fillMaxSize()
-            .padding(horizontal = 32.dp, vertical = 24.dp),
-        horizontalArrangement = Arrangement.spacedBy(20.dp),
+            .padding(horizontal = 28.dp, vertical = 20.dp),
+        horizontalArrangement = Arrangement.spacedBy(18.dp),
     ) {
         CategoryColumn(
             title = "Canlı TV",
@@ -118,164 +200,139 @@ private fun LiveContent(categories: List<Category>, channels: List<LiveChannel>)
             query = query,
             onQueryChange = { query = it },
             selectedFocus = catFocus,
+            recentCount = recentList.size,
             modifier = Modifier
-                .weight(0.27f)
+                .weight(0.23f)
                 .fillMaxHeight(),
         )
 
         Column(
             Modifier
-                .weight(0.40f)
+                .weight(0.39f)
                 .fillMaxHeight()
         ) {
-            Text("$catName (${list.size})", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
-            Spacer(Modifier.height(12.dp))
+            Text(
+                "${catName.uppercase()} · ${list.size} kanal",
+                color = Muted,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.SemiBold,
+                modifier = Modifier.padding(start = 6.dp, top = 6.dp, bottom = 8.dp),
+            )
             if (list.isEmpty()) {
                 Text(
-                    if (selectedCat == CAT_FAV) "Henüz favori kanal yok. Bir kanalda OK tuşunu basılı tutarak ekleyebilirsiniz."
-                    else "Kanal bulunamadı.",
+                    when (selectedCat) {
+                        CAT_FAV -> "Henüz favori kanal yok. Bir kanalda OK tuşunu basılı tutarak ekleyebilirsiniz."
+                        CAT_RECENT -> "Henüz kanal izlemediniz. İzlediğiniz kanallar burada sıralanır."
+                        else -> "Kanal bulunamadı."
+                    },
                     color = Muted,
+                    modifier = Modifier.padding(6.dp),
                 )
             }
             LazyColumn(
                 state = listState,
-                verticalArrangement = Arrangement.spacedBy(4.dp),
+                verticalArrangement = Arrangement.spacedBy(5.dp),
                 contentPadding = PaddingValues(4.dp),
             ) {
-                itemsIndexed(list) { index, ch ->
+                itemsIndexed(list, key = { _, ch -> ch.id }) { index, ch ->
                     val key = favKey("live", accountId, ch.id)
                     ChannelRow(
                         channel = ch,
                         isFav = key in favs,
-                        onFocus = { focused = ch },
-                        onClick = {
-                            context.play(
-                                list.map { PlayItem(it.name, it.url, isLive = true, subtitle = it.num.toString()) },
-                                index,
-                            )
-                        },
+                        modifier = if (ch.id == focused?.id) Modifier.focusRequester(rowFocus) else Modifier,
+                        onFocus = { focusedId = ch.id },
+                        onClick = { playAt(index) },
                         onLongClick = { store.toggleFavorite(key) },
                     )
                 }
             }
         }
 
-        ChannelInfoPanel(
+        ChannelPanel(
             channel = focused,
             isFav = focused?.let { favKey("live", accountId, it.id) in favs } ?: false,
+            onPlay = { playAt(list.indexOf(focused)) },
+            onGuide = { if (list.isNotEmpty()) guide = true },
             onToggleFav = { focused?.let { store.toggleFavorite(favKey("live", accountId, it.id)) } },
             modifier = Modifier
-                .weight(0.33f)
+                .weight(0.38f)
                 .fillMaxHeight(),
         )
     }
+}
+
+/** Kanalın şu anki programı (önbellekteyse hemen, değilse kısa bir beklemeden sonra yüklenir). */
+@Composable
+private fun rememberNowProgram(channel: LiveChannel, now: Long): EpgItem? {
+    val epg by produceState(Graph.repo.peekShortEpg(channel.id), channel.id) {
+        if (value == null) {
+            delay(250)
+            value = runCatching { Graph.repo.shortEpg(channel) }.getOrDefault(emptyList())
+        }
+    }
+    return epg?.firstOrNull { it.start <= now && it.end > now }
 }
 
 @Composable
 private fun ChannelRow(
     channel: LiveChannel,
     isFav: Boolean,
+    modifier: Modifier,
     onFocus: () -> Unit,
     onClick: () -> Unit,
     onLongClick: () -> Unit,
 ) {
+    val now by rememberNow()
+    val program = rememberNowProgram(channel, now)
     FocusCard(
         onClick = onClick,
         onLongClick = onLongClick,
         onFocused = onFocus,
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
-            .height(60.dp),
-        color = Color.Transparent,
+            .height(62.dp),
+        color = Color(0xFF121826),
+        focusedColor = FocusBlue,
+        shape = RoundedCornerShape(12.dp),
         focusScale = 1.02f,
-    ) { _ ->
+    ) { focused ->
         Row(
             Modifier
                 .fillMaxSize()
-                .padding(horizontal = 12.dp),
+                .padding(horizontal = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Text(channel.num.toString(), color = Muted, modifier = Modifier.width(52.dp), maxLines = 1)
-            Box(
-                Modifier
-                    .size(width = 64.dp, height = 40.dp)
-                    .clip(RoundedCornerShape(4.dp))
-                    .background(Color(0x22FFFFFF)),
-                contentAlignment = Alignment.Center,
-            ) {
-                AsyncImage(
-                    model = channel.logo,
-                    contentDescription = null,
-                    contentScale = ContentScale.Fit,
-                    modifier = Modifier.fillMaxSize(),
-                )
-            }
-            Spacer(Modifier.width(14.dp))
             Text(
-                channel.name,
-                modifier = Modifier.weight(1f),
+                channel.num.toString(),
+                color = if (focused) Color.White else Muted,
+                fontSize = 13.sp,
+                modifier = Modifier.width(34.dp),
                 maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
             )
-            if (isFav) FavStar()
-        }
-    }
-}
-
-@Composable
-private fun ChannelInfoPanel(
-    channel: LiveChannel?,
-    isFav: Boolean,
-    onToggleFav: () -> Unit,
-    modifier: Modifier,
-) {
-    Column(
-        modifier
-            .clip(RoundedCornerShape(14.dp))
-            .background(Panel)
-            .padding(24.dp)
-    ) {
-        if (channel == null) {
-            Text("Bir kanal seçin", color = Muted)
-        } else {
-            ChannelDetails(channel, isFav, onToggleFav)
-        }
-    }
-}
-
-@Composable
-private fun ChannelDetails(channel: LiveChannel, isFav: Boolean, onToggleFav: () -> Unit) {
-    Column {
-        val epg by produceState<List<EpgItem>?>(null, channel.id) {
-            value = null
-            delay(350) // hızlı gezinirken her kanal için istek atmamak için
-            value = runCatching { Graph.repo.shortEpg(channel) }.getOrDefault(emptyList())
-        }
-
-        AsyncImage(
-            model = channel.logo,
-            contentDescription = null,
-            contentScale = ContentScale.Fit,
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(90.dp),
-        )
-        Spacer(Modifier.height(12.dp))
-        Text(channel.name, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold, maxLines = 2)
-        Spacer(Modifier.height(12.dp))
-        TvButton(if (isFav) "★ Favorilerden çıkar" else "☆ Favorilere ekle", onClick = onToggleFav)
-        Spacer(Modifier.height(20.dp))
-        Text("Yayın akışı", fontWeight = FontWeight.SemiBold)
-        Spacer(Modifier.height(8.dp))
-
-        val items = epg
-        Column(Modifier.verticalScroll(rememberScrollState())) {
-            when {
-                items == null -> Text("Yükleniyor…", color = Muted)
-                items.isEmpty() -> Text("Yayın akışı bilgisi yok.", color = Muted)
-                else -> {
-                    val now = System.currentTimeMillis()
-                    items.forEach { item -> EpgRow(item, isNow = item.start <= now) }
+            ChannelLogo(channel, 42)
+            Spacer(Modifier.width(12.dp))
+            Column(Modifier.weight(1f)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        channel.name,
+                        fontWeight = FontWeight.SemiBold,
+                        fontSize = 15.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false),
+                    )
+                    if (isFav) Text("  ★", color = Gold, fontSize = 13.sp)
+                }
+                Text(
+                    program?.title ?: if (channel.archive) "Arşivli kanal" else " ",
+                    color = if (focused) Color.White else Muted,
+                    fontSize = 12.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                if (program != null) {
+                    Spacer(Modifier.height(4.dp))
+                    ProgressLine(progressOf(program, now), if (focused) Color.White else Accent, 3)
                 }
             }
         }
@@ -283,35 +340,157 @@ private fun ChannelDetails(channel: LiveChannel, isFav: Boolean, onToggleFav: ()
 }
 
 @Composable
-private fun EpgRow(item: EpgItem, isNow: Boolean) {
-    Column(Modifier.padding(vertical = 6.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(
-                "${formatTime(item.start)} - ${formatTime(item.end)}",
-                color = if (isNow) Accent else Muted,
-                style = MaterialTheme.typography.bodySmall,
+fun ChannelLogo(channel: LiveChannel, sizeDp: Int) {
+    Box(
+        Modifier
+            .size(sizeDp.dp)
+            .clip(RoundedCornerShape(9.dp))
+            .background(Color(0x22FFFFFF)),
+        contentAlignment = Alignment.Center,
+    ) {
+        if (channel.logo.isNullOrBlank()) {
+            Text(channel.name.take(2).uppercase(), fontWeight = FontWeight.Bold, fontSize = (sizeDp / 3).sp)
+        } else {
+            AsyncImage(
+                model = channel.logo,
+                contentDescription = null,
+                contentScale = ContentScale.Fit,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(3.dp),
             )
-            if (isNow) {
-                Spacer(Modifier.width(8.dp))
-                Text("ŞİMDİ", color = Accent, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
-            }
-        }
-        Text(item.title, fontWeight = if (isNow) FontWeight.SemiBold else FontWeight.Normal, maxLines = 2)
-        if (isNow) {
-            val now = System.currentTimeMillis()
-            val total = (item.end - item.start).coerceAtLeast(1)
-            val progress = ((now - item.start).toFloat() / total).coerceIn(0f, 1f)
-            Spacer(Modifier.height(4.dp))
-            LinearProgressIndicator(
-                progress = { progress },
-                modifier = Modifier.fillMaxWidth(),
-                color = Accent,
-                trackColor = PanelLight,
-            )
-            if (item.description.isNotBlank()) {
-                Spacer(Modifier.height(4.dp))
-                Text(item.description, color = Muted, style = MaterialTheme.typography.bodySmall, maxLines = 4)
-            }
         }
     }
+}
+
+@Composable
+fun ProgressLine(fraction: Float, color: Color, heightDp: Int, modifier: Modifier = Modifier) {
+    Box(
+        modifier
+            .fillMaxWidth()
+            .height(heightDp.dp)
+            .clip(RoundedCornerShape(50))
+            .background(Color(0x24FFFFFF))
+    ) {
+        Box(
+            Modifier
+                .fillMaxWidth(fraction.coerceIn(0f, 1f))
+                .fillMaxHeight()
+                .clip(RoundedCornerShape(50))
+                .background(color)
+        )
+    }
+}
+
+fun progressOf(item: EpgItem, now: Long): Float =
+    ((now - item.start).toFloat() / (item.end - item.start).coerceAtLeast(1)).coerceIn(0f, 1f)
+
+@Composable
+private fun ChannelPanel(
+    channel: LiveChannel?,
+    isFav: Boolean,
+    onPlay: () -> Unit,
+    onGuide: () -> Unit,
+    onToggleFav: () -> Unit,
+    modifier: Modifier,
+) {
+    val now by rememberNow()
+    Column(modifier) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Text("Profil: ${Graph.store.activeProfile.name}", color = Muted, fontSize = 12.sp, modifier = Modifier.weight(1f))
+            Text(formatTime(now), fontSize = 20.sp, fontWeight = FontWeight.SemiBold)
+        }
+        Spacer(Modifier.height(8.dp))
+        LivePreview(
+            channel,
+            Modifier
+                .fillMaxWidth()
+                .aspectRatio(16f / 9f),
+        )
+        Spacer(Modifier.height(10.dp))
+        if (channel == null) {
+            Text("Bir kanal seçin", color = Muted)
+            return@Column
+        }
+        val epg by produceState(Graph.repo.peekShortEpg(channel.id), channel.id) {
+            delay(300)
+            value = runCatching { Graph.repo.shortEpg(channel) }.getOrDefault(emptyList())
+        }
+        Row(verticalAlignment = Alignment.Bottom) {
+            Text(channel.name, fontSize = 19.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
+            Spacer(Modifier.width(8.dp))
+            Text("Kanal ${channel.num}", color = Muted, fontSize = 12.sp)
+            if (channel.archive) {
+                Spacer(Modifier.width(8.dp))
+                ArchiveBadge("Arşiv")
+            }
+        }
+        Spacer(Modifier.height(8.dp))
+        val items = epg?.filter { it.end > now }
+        val current = items?.firstOrNull { it.start <= now }
+        when {
+            items == null -> Text("Yayın akışı yükleniyor…", color = Muted, fontSize = 13.sp)
+            current == null && items.isEmpty() -> Text("Yayın akışı bilgisi yok.", color = Muted, fontSize = 13.sp)
+            else -> {
+                if (current != null) NowCard(current, now)
+                Spacer(Modifier.height(8.dp))
+                items.filter { it !== current }.take(2).forEach {
+                    Row(Modifier.padding(vertical = 2.dp)) {
+                        Text(formatTime(it.start), color = Muted, fontSize = 13.sp, modifier = Modifier.width(52.dp))
+                        Text(it.title, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                }
+            }
+        }
+        Spacer(Modifier.weight(1f))
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            TvButton("▶ İzle", onClick = onPlay)
+            TvButton("Yayın akışı", onClick = onGuide)
+            TvButton(if (isFav) "★" else "☆ Favori", onClick = onToggleFav)
+        }
+    }
+}
+
+@Composable
+private fun NowCard(item: EpgItem, now: Long) {
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .background(Panel)
+            .padding(horizontal = 14.dp, vertical = 10.dp)
+    ) {
+        Row {
+            Text(
+                "ŞİMDİ · ${formatTime(item.start)} – ${formatTime(item.end)}",
+                color = Color(0xFF8FB8FF),
+                fontSize = 12.sp,
+                fontWeight = FontWeight.SemiBold,
+                modifier = Modifier.weight(1f),
+            )
+            Text("${((item.end - now) / 60_000).coerceAtLeast(0)} dk kaldı", color = Muted, fontSize = 12.sp)
+        }
+        Spacer(Modifier.height(2.dp))
+        Text(item.title, fontSize = 16.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Spacer(Modifier.height(6.dp))
+        ProgressLine(progressOf(item, now), Accent, 4)
+        if (item.description.isNotBlank()) {
+            Spacer(Modifier.height(6.dp))
+            Text(item.description, color = Muted, fontSize = 12.sp, maxLines = 2, overflow = TextOverflow.Ellipsis, lineHeight = 16.sp)
+        }
+    }
+}
+
+@Composable
+fun ArchiveBadge(text: String) {
+    Text(
+        "↺ $text",
+        color = Gold,
+        fontSize = 11.sp,
+        fontWeight = FontWeight.SemiBold,
+        modifier = Modifier
+            .clip(RoundedCornerShape(5.dp))
+            .background(Gold.copy(alpha = 0.14f))
+            .padding(horizontal = 6.dp, vertical = 2.dp),
+    )
 }

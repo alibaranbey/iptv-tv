@@ -29,6 +29,10 @@ data class LiveChannel(
     val categoryId: String,
     val epgId: String?,
     val url: String,
+    /** Sağlayıcı bu kanalın geçmiş yayınlarını arşivde tutuyor mu (Xtream tv_archive) */
+    val archive: Boolean = false,
+    /** Arşivin kaç gün geriye gittiği */
+    val archiveDays: Int = 0,
 )
 
 data class Movie(
@@ -87,6 +91,7 @@ data class EpgItem(
 /** Kategori listelerinde kullanılan sanal kategoriler */
 const val CAT_ALL = "__all__"
 const val CAT_FAV = "__fav__"
+const val CAT_RECENT = "__recent__"
 
 fun favKey(type: String, accountId: String, id: String) = "$type:$accountId:$id"
 
