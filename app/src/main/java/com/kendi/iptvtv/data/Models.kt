@@ -118,3 +118,15 @@ data class HistoryEntry(
 data class Profile(val id: String, val name: String, val color: Int)
 
 const val DEFAULT_PROFILE = "default"
+
+/** Yayın akışından kurulan program hatırlatması. */
+data class Reminder(
+    val accountId: String,
+    val channelId: String,
+    val channelName: String,
+    val title: String,
+    val start: Long,
+    val end: Long,
+) {
+    val key: String get() = "$accountId|$channelId|$start"
+}

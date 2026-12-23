@@ -162,6 +162,83 @@ class Store(context: Context) {
             prefs.edit().putBoolean("multiView", value).apply()
         }
 
+    /** Hatırlatılan program başlayınca kanala otomatik geçilsin mi */
+    var reminderAutoSwitch: Boolean
+        get() = prefs.getBoolean("reminderAutoSwitch", true)
+        set(value) {
+            prefs.edit().putBoolean("reminderAutoSwitch", value).apply()
+        }
+
+    /** Uygulama açılınca son izlenen canlı kanal doğrudan başlasın mı */
+    var autoStartLive: Boolean
+        get() = prefs.getBoolean("autoStartLive", false)
+        set(value) {
+            prefs.edit().putBoolean("autoStartLive", value).apply()
+        }
+
+    /** Oynatıcı ön yükleme miktarı: "normal", "high", "max" */
+    var bufferMode: String
+        get() = prefs.getString("bufferMode", "normal") ?: "normal"
+        set(value) {
+            prefs.edit().putString("bufferMode", value).apply()
+        }
+
+    // ---------- Hatırlatmalar ----------
+    private fun loadReminders(): List<Reminder> {
+        val arr = runCatching { JSONArray(prefs.getString(scoped("reminders"), "[]") ?: "[]") }.getOrDefault(JSONArray())
+        val now = System.currentTimeMillis()
+        return (0 until arr.length()).mapNotNull { i ->
+            val o = arr.optJSONObject(i) ?: return@mapNotNull null
+            Reminder(
+                o.optString("acc"), o.optString("ch"), o.optString("chName"), o.optString("title"),
+                o.optLong("start"), o.optLong("end"),
+            ).takeIf { it.end > now }
+        }.sortedBy { it.start }
+    }
+
+    private fun writeReminders(list: List<Reminder>) {
+        val arr = JSONArray()
+        list.forEach {
+            arr.put(
+                JSONObject().put("acc", it.accountId).put("ch", it.channelId).put("chName", it.channelName)
+                    .put("title", it.title).put("start", it.start).put("end", it.end)
+            )
+        }
+        prefs.edit().putString(scoped("reminders"), arr.toString()).apply()
+    }
+
+    private val rem = MutableStateFlow(loadReminders())
+    val reminders: StateFlow<List<Reminder>> = rem
+
+    fun addReminder(r: Reminder) {
+        val list = (rem.value.filter { it.key != r.key } + r).sortedBy { it.start }
+        rem.value = list
+        writeReminders(list)
+    }
+
+    fun removeReminder(key: String) {
+        val list = rem.value.filter { it.key != key }
+        rem.value = list
+        writeReminders(list)
+    }
+
+    // ---------- Favori sırası ----------
+    private fun loadFavOrder(): List<String> {
+        val arr = runCatching { JSONArray(prefs.getString(scoped("favOrder"), "[]") ?: "[]") }.getOrDefault(JSONArray())
+        return (0 until arr.length()).map { arr.optString(it) }
+    }
+
+    private val favOrd = MutableStateFlow(loadFavOrder())
+    /** Favori anahtarlarının kullanıcının dizdiği sırası */
+    val favoriteOrder: StateFlow<List<String>> = favOrd
+
+    fun setFavoriteOrder(keys: List<String>) {
+        favOrd.value = keys
+        val arr = JSONArray()
+        keys.forEach { arr.put(it) }
+        prefs.edit().putString(scoped("favOrder"), arr.toString()).apply()
+    }
+
     // ---------- Dizi başına ses/altyazı seçimi ----------
     /** Kayıtlı seçim: ilk değer ses dili, ikinci altyazı dili ("off" = kapalı). Kayıt yoksa null. */
     fun seriesTracks(seriesId: String): Pair<String?, String?>? {
@@ -235,6 +312,8 @@ class Store(context: Context) {
         favs.value = loadFavorites()
         hist.value = loadHistory()
         recent.value = loadRecentLive()
+        rem.value = loadReminders()
+        favOrd.value = loadFavOrder()
     }
 
     fun addProfile(name: String): Profile {

@@ -2,7 +2,10 @@ package com.kendi.iptvtv.ui
 
 import android.app.Activity
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.unit.dp
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.remember
@@ -69,6 +72,7 @@ fun AppRoot() {
         return
     }
 
+    androidx.compose.foundation.layout.Box(androidx.compose.ui.Modifier.fillMaxSize()) {
     holder.SaveableStateProvider(screen.key) {
         when (screen) {
             is Screen.Accounts -> AccountsScreen(nav)
@@ -82,5 +86,11 @@ fun AppRoot() {
             is Screen.Settings -> SettingsScreen(nav)
             is Screen.Profiles -> ProfilesScreen(nav)
         }
+    }
+        ReminderHost(
+            androidx.compose.ui.Modifier
+                .align(androidx.compose.ui.Alignment.TopEnd)
+                .padding(top = 20.dp, end = 24.dp)
+        )
     }
 }

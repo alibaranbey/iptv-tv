@@ -4,6 +4,14 @@ import android.content.Context
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
+import kotlinx.coroutines.launch
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -112,6 +120,9 @@ private fun LiveContent(categories: List<Category>, channels: List<LiveChannel>)
     val accountId = Graph.repo.account?.id.orEmpty()
     val favs by store.favorites.collectAsState()
     val recents by store.recentLive.collectAsState()
+    val favOrder by store.favoriteOrder.collectAsState()
+    var movingId by remember { mutableStateOf<String?>(null) }
+    val scope = rememberCoroutineScope()
 
     var selectedCat by rememberSaveable { mutableStateOf(CAT_ALL) }
     var query by rememberSaveable { mutableStateOf("") }
@@ -128,10 +139,14 @@ private fun LiveContent(categories: List<Category>, channels: List<LiveChannel>)
     }
     val counts = remember(channels) { channels.groupingBy { it.categoryId }.eachCount() }
     val favCount = remember(channels, favs) { channels.count { favKey("live", accountId, it.id) in favs } }
-    val list = remember(channels, selectedCat, query, favs, recentList) {
+    val list = remember(channels, selectedCat, query, favs, recentList, favOrder) {
         val base = when (selectedCat) {
             CAT_ALL -> channels
-            CAT_FAV -> channels.filter { favKey("live", accountId, it.id) in favs }
+            CAT_FAV -> {
+                val pos = favOrder.withIndex().associate { it.value to it.index }
+                channels.filter { favKey("live", accountId, it.id) in favs }
+                    .sortedBy { pos[favKey("live", accountId, it.id)] ?: Int.MAX_VALUE }
+            }
             CAT_RECENT -> recentList
             else -> channels.filter { it.categoryId == selectedCat }
         }
@@ -163,6 +178,40 @@ private fun LiveContent(categories: List<Category>, channels: List<LiveChannel>)
             onSelectChannel = { focusedId = it.id },
         )
         return
+    }
+
+    BackHandler(enabled = movingId != null) { movingId = null }
+    LaunchedEffect(selectedCat) { if (selectedCat != CAT_FAV) movingId = null }
+
+    fun moveFavorite(id: String, delta: Int) {
+        val keys = list.map { favKey("live", accountId, it.id) }.toMutableList()
+        val from = list.indexOfFirst { it.id == id }
+        val to = from + delta
+        if (from < 0 || to !in keys.indices) return
+        keys.add(to, keys.removeAt(from))
+        // Listede olmayan (başka hesaplardaki) favorilerin sırası korunur
+        store.setFavoriteOrder(keys + favOrder.filter { it !in keys })
+        val first = listState.firstVisibleItemIndex
+        val visible = listState.layoutInfo.visibleItemsInfo.size.coerceAtLeast(2)
+        scope.launch {
+            when {
+                to < first -> listState.scrollToItem(to)
+                to > first + visible - 2 -> listState.scrollToItem((to - visible + 2).coerceAtLeast(0))
+            }
+        }
+    }
+
+    // Oynatıcıdan dönünce son izlenen kanal seçili gelsin: önizlemede küçük pencerede oynamaya devam eder
+    val lastWatched = recents.firstOrNull()?.takeIf { it.substringBefore('|') == accountId }?.substringAfter('|')
+    var handledLast by rememberSaveable { mutableStateOf<String?>(null) }
+    LaunchedEffect(lastWatched) {
+        if (lastWatched != null && lastWatched != handledLast) {
+            handledLast = lastWatched
+            if (list.any { it.id == lastWatched }) {
+                focusedId = lastWatched
+                restoreFocus = true
+            }
+        }
     }
 
     // Kategori veya arama değişince listenin başına dön (rehberden dönüşte değil)
@@ -219,6 +268,14 @@ private fun LiveContent(categories: List<Category>, channels: List<LiveChannel>)
                 fontWeight = FontWeight.SemiBold,
                 modifier = Modifier.padding(start = 6.dp, top = 6.dp, bottom = 8.dp),
             )
+            if (selectedCat == CAT_FAV && list.size > 1) {
+                Text(
+                    if (movingId != null) "▲ ▼ ile taşı · OK ile bırak" else "OK basılı tut: sırasını değiştir",
+                    color = Gold,
+                    fontSize = 11.sp,
+                    modifier = Modifier.padding(start = 6.dp, bottom = 6.dp),
+                )
+            }
             if (list.isEmpty()) {
                 Text(
                     when (selectedCat) {
@@ -237,13 +294,30 @@ private fun LiveContent(categories: List<Category>, channels: List<LiveChannel>)
             ) {
                 itemsIndexed(list, key = { _, ch -> ch.id }) { index, ch ->
                     val key = favKey("live", accountId, ch.id)
+                    val moving = movingId == ch.id
                     ChannelRow(
                         channel = ch,
                         isFav = key in favs,
-                        modifier = if (ch.id == focused?.id) Modifier.focusRequester(rowFocus) else Modifier,
+                        moving = moving,
+                        modifier = (if (ch.id == focused?.id) Modifier.focusRequester(rowFocus) else Modifier)
+                            .onPreviewKeyEvent { e ->
+                                if (!moving || e.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                                when (e.key) {
+                                    Key.DirectionUp -> { moveFavorite(ch.id, -1); true }
+                                    Key.DirectionDown -> { moveFavorite(ch.id, 1); true }
+                                    Key.DirectionLeft, Key.DirectionRight -> true
+                                    Key.DirectionCenter, Key.Enter, Key.NumPadEnter -> {
+                                        if (e.nativeKeyEvent.repeatCount == 0) movingId = null
+                                        true
+                                    }
+                                    else -> false
+                                }
+                            },
                         onFocus = { focusedId = ch.id },
-                        onClick = { playAt(index) },
-                        onLongClick = { store.toggleFavorite(key) },
+                        onClick = { if (moving) movingId = null else playAt(index) },
+                        onLongClick = {
+                            if (selectedCat == CAT_FAV) movingId = ch.id else store.toggleFavorite(key)
+                        },
                     )
                 }
             }
@@ -278,6 +352,7 @@ private fun rememberNowProgram(channel: LiveChannel, now: Long): EpgItem? {
 private fun ChannelRow(
     channel: LiveChannel,
     isFav: Boolean,
+    moving: Boolean,
     modifier: Modifier,
     onFocus: () -> Unit,
     onClick: () -> Unit,
@@ -291,9 +366,10 @@ private fun ChannelRow(
         onFocused = onFocus,
         modifier = modifier
             .fillMaxWidth()
-            .height(62.dp),
+            .height(62.dp)
+            .then(if (moving) Modifier.border(2.dp, Gold, RoundedCornerShape(12.dp)) else Modifier),
         color = Color(0xFF121826),
-        focusedColor = FocusBlue,
+        focusedColor = if (moving) Color(0xFF3A3220) else FocusBlue,
         shape = RoundedCornerShape(12.dp),
         focusScale = 1.02f,
     ) { focused ->

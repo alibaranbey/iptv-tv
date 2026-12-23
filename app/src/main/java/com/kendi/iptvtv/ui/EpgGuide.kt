@@ -57,6 +57,8 @@ import androidx.compose.ui.unit.sp
 import com.kendi.iptvtv.Graph
 import com.kendi.iptvtv.data.EpgItem
 import com.kendi.iptvtv.data.LiveChannel
+import com.kendi.iptvtv.data.Reminder
+import androidx.compose.runtime.collectAsState
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
@@ -131,6 +133,9 @@ fun EpgGuide(
     val listState = rememberLazyListState(initialFirstVisibleItemIndex = (selRow - 2).coerceAtLeast(0))
     val gridFocus = remember { FocusRequester() }
     var gridFocused by remember { mutableStateOf(false) }
+    val reminders by Graph.store.reminders.collectAsState()
+    val accountId = repo.account?.id.orEmpty()
+    val reminderKeys = remember(reminders) { reminders.map { it.key }.toSet() }
 
     selRow = selRow.coerceIn(0, channels.lastIndex)
     val ch = channels[selRow]
@@ -175,6 +180,20 @@ fun EpgGuide(
         ensureVisible(cursor)
     }
 
+    fun hasReminder(c: LiveChannel, item: EpgItem) = "$accountId|${c.id}|${item.start}" in reminderKeys
+
+    fun toggleReminder(c: LiveChannel, item: EpgItem) {
+        val key = "$accountId|${c.id}|${item.start}"
+        if (key in reminderKeys) {
+            Graph.store.removeReminder(key)
+            Toast.makeText(context, "Hatırlatma kaldırıldı", Toast.LENGTH_SHORT).show()
+        } else {
+            Graph.store.addReminder(Reminder(accountId, c.id, c.name, item.title.ifBlank { c.name }, item.start, item.end))
+            val how = if (Graph.store.reminderAutoSwitch) "başlayınca kanala geçilecek" else "başlamadan 1 dk önce uyarılacaksınız"
+            Toast.makeText(context, "Hatırlatma kuruldu: ${formatDayShort(item.start)} ${formatTime(item.start)} · $how", Toast.LENGTH_LONG).show()
+        }
+    }
+
     fun activate() {
         val s = sel
         when {
@@ -183,7 +202,7 @@ fun EpgGuide(
             s.end <= now -> if (repo.canCatchup(ch, s)) onPlayArchive(ch, s) else {
                 Toast.makeText(context, "Bu program arşivde yok.", Toast.LENGTH_SHORT).show()
             }
-            else -> Toast.makeText(context, "Program henüz başlamadı (${formatDayShort(s.start)} ${formatTime(s.start)}).", Toast.LENGTH_SHORT).show()
+            else -> toggleReminder(ch, s)
         }
     }
 
@@ -253,7 +272,8 @@ fun EpgGuide(
                         isLiveNow -> "● Canlı izle"
                         sel != null && sel.end <= now && canArchive -> "↺ Arşivden izle"
                         sel != null && sel.end <= now -> "Arşivde yok"
-                        else -> "Henüz başlamadı"
+                        sel != null && hasReminder(ch, sel) -> "● Hatırlatmayı kaldır"
+                        else -> "● Hatırlat"
                     }
                     TvButton(primary) { activate() }
                     if (isLiveNow && canArchive && sel != null) {
@@ -369,6 +389,8 @@ fun EpgGuide(
                             dpPerMs = dpPerMs,
                             channelColDp = channelCol.value,
                             now = now,
+                            reminderKeys = reminderKeys,
+                            accountId = accountId,
                         )
                     }
                 }
@@ -377,7 +399,7 @@ fun EpgGuide(
 
         Spacer(Modifier.height(8.dp))
         Text(
-            "◀ ▶  Zamanda gez      ▲ ▼  Kanal      OK  İzle / arşivden aç      ↺  Arşivde izlenebilir      Geri  Kanal listesi",
+            "◀ ▶  Zamanda gez     ▲ ▼  Kanal     OK  İzle / arşivden aç / hatırlat     ↺  Arşivde     ●  Hatırlatma kurulu     Geri  Kanal listesi",
             color = Muted,
             fontSize = 12.sp,
             maxLines = 1,
@@ -396,6 +418,8 @@ private fun GuideRow(
     dpPerMs: Float,
     channelColDp: Float,
     now: Long,
+    reminderKeys: Set<String>,
+    accountId: String,
 ) {
     val repo = Graph.repo
     LaunchedEffect(channel.id) {
@@ -463,6 +487,7 @@ private fun GuideRow(
                         title = item.title,
                         time = "${formatTime(item.start)} – ${formatTime(item.end)}" + if (live) " · Şimdi" else "",
                         archive = past && repo.canCatchup(channel, item, now),
+                        reminder = "$accountId|${channel.id}|${item.start}" in reminderKeys,
                         xDp = (s - windowStart) * dpPerMs + 2f,
                         widthDp = (e - s) * dpPerMs - 4f,
                         bg = when {
@@ -486,6 +511,7 @@ private fun ProgramBox(
     time: String,
     archive: Boolean,
     xDp: Float,
+    reminder: Boolean = false,
     widthDp: Float,
     bg: Color,
     border: Boolean,
@@ -508,6 +534,7 @@ private fun ProgramBox(
         Column(verticalArrangement = Arrangement.Center, modifier = Modifier.fillMaxHeight()) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 if (archive) Text("↺ ", color = Gold, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                if (reminder) Text("● ", color = Gold, fontSize = 11.sp, fontWeight = FontWeight.Bold)
                 Text(
                     title,
                     color = if (dim) Color(0xFFC7CFDB) else Color.White,

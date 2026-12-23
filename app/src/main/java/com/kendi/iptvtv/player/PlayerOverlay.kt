@@ -69,6 +69,7 @@ class PlayerUiState {
     var liveBar by mutableStateOf<LiveBarInfo?>(null)
     var liveBarVisible by mutableStateOf(false)
     var digits by mutableStateOf("")
+    var reminder by mutableStateOf<com.kendi.iptvtv.data.Reminder?>(null)
 }
 
 sealed interface OverlayPanel {
@@ -99,6 +100,9 @@ data class TrackMenuData(
     val rememberOn: Boolean?,          // null: bu içerikte "dizide hatırla" yok
     val onRemember: (Boolean) -> Unit,
     val actions: List<Pair<String, () -> Unit>>,
+    val sleepMinutes: Int,
+    val sleepLeftMin: Int?,
+    val onSleep: (Int) -> Unit,
 )
 
 data class ErrorInfo(
@@ -158,6 +162,18 @@ fun PlayerOverlay(ui: PlayerUiState, cb: OverlayCallbacks) {
                             Text(ui.digits, fontSize = 30.sp, fontWeight = FontWeight.Bold, letterSpacing = 2.sp)
                             Text("_", fontSize = 30.sp, fontWeight = FontWeight.Bold, color = Accent)
                         }
+                    }
+                }
+                val rem = ui.reminder
+                if (rem != null && panel is OverlayPanel.None) {
+                    com.kendi.iptvtv.ui.ReminderCard(
+                        rem,
+                        System.currentTimeMillis(),
+                        Modifier
+                            .align(Alignment.TopEnd)
+                            .padding(top = 24.dp, end = 28.dp),
+                    ) {
+                        Text("OK  Kanala geç      Geri  Kapat", color = Color(0xFFC7CFDB), fontSize = 12.sp)
                     }
                 }
                 when (panel) {
@@ -257,7 +273,7 @@ private fun LiveBar(info: LiveBarInfo, modifier: Modifier) {
                     )
                 }
             } else {
-                Text("OK  Kanal listesi      ▲ ▼  Kanal değiştir      0-9  Numara ile git", color = Muted, fontSize = 12.sp)
+                Text("OK  Kanal listesi      OK basılı  Ses, altyazı, uyku      ▲ ▼  Kanal      0-9  Numara", color = Muted, fontSize = 12.sp)
             }
             Spacer(Modifier.weight(1f))
             if (info.archive && cur != null) {
@@ -408,6 +424,17 @@ private fun TrackPanel(data: TrackMenuData, modifier: Modifier) {
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             listOf("s" to "Küçük", "m" to "Orta", "l" to "Büyük", "xl" to "Çok büyük").forEach { (k, label) ->
                 SmallChip(label, selected = data.size == k, modifier = Modifier.weight(1f)) { data.onSize(k) }
+            }
+        }
+        Spacer(Modifier.height(12.dp))
+        Text(
+            "UYKU ZAMANLAYICISI" + (data.sleepLeftMin?.let { "  ·  $it dk sonra kapanacak" } ?: ""),
+            color = Muted, fontSize = 11.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.sp,
+        )
+        Spacer(Modifier.height(8.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            listOf(0 to "Kapalı", 30 to "30 dk", 60 to "60 dk", 90 to "90 dk", 120 to "120 dk").forEach { (m, label) ->
+                SmallChip(label, selected = data.sleepMinutes == m, modifier = Modifier.weight(1f)) { data.onSleep(m) }
             }
         }
         val rem = data.rememberOn

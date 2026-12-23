@@ -133,6 +133,19 @@ class MultiViewActivity : ComponentActivity() {
     private val maxStreams: Int get() = Graph.repo.maxStreams
 
     private val hideHints = Runnable { hintsVisible = false }
+    private val sleepCheck = object : Runnable {
+        override fun run() {
+            val at = Graph.sleepAt
+            if (at > 0 && System.currentTimeMillis() >= at) {
+                Graph.sleepAt = 0
+                Graph.sleepMinutes = 0
+                releaseAll()
+                finishAffinity()
+                return
+            }
+            handler.postDelayed(this, 10_000)
+        }
+    }
 
     // OK tuşunu basılı tutma algılama
     private var okLongFired = false
@@ -183,6 +196,8 @@ class MultiViewActivity : ComponentActivity() {
     // ---------------- Oynatıcılar ----------------
 
     private fun startAll() {
+        handler.removeCallbacks(sleepCheck)
+        handler.postDelayed(sleepCheck, 10_000)
         for (i in 0 until 4) {
             if (i < layout && i < maxStreams && panes[i] != null) ensurePlayer(i) else releasePlayer(i)
         }

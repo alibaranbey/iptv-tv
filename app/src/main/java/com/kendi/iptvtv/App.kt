@@ -15,6 +15,13 @@ object Graph {
     /** Uygulama açılışında son hesaba otomatik giriş yalnızca bir kez denenir. */
     var autoLoginTried = false
 
+    /** "Açılışta son kanal" bu oturumda bir kez uygulanır. */
+    var autoStartDone = false
+
+    /** Uyku zamanlayıcısı: yayının kapanacağı an (0 = kapalı) ve seçilen süre (dk). */
+    var sleepAt = 0L
+    var sleepMinutes = 0
+
     fun init(context: Context) {
         store = Store(context.applicationContext)
         repo = Repository(store)

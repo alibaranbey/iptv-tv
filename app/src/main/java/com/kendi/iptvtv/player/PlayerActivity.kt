@@ -51,6 +51,9 @@ import com.kendi.iptvtv.Graph
 import com.kendi.iptvtv.data.HistoryEntry
 import com.kendi.iptvtv.data.USER_AGENT
 import com.kendi.iptvtv.ui.friendly
+import com.kendi.iptvtv.ui.dueReminder
+import com.kendi.iptvtv.ui.toPlayItem
+import com.kendi.iptvtv.data.Reminder
 import android.content.ActivityNotFoundException
 import android.net.Uri
 import androidx.lifecycle.lifecycleScope
@@ -117,6 +120,15 @@ class PlayerActivity : ComponentActivity() {
     private var backConsumed = false
     /** "Baştan izle" ile arşive geçildiyse, Geri tuşuyla dönülecek canlı liste */
     private var liveBackup: Pair<List<PlayItem>, Int>? = null
+    private var liveOkLong = false
+    private var swallowUpKey = -1
+    private var sleepWarned = false
+    private val periodic = object : Runnable {
+        override fun run() {
+            checkSleepAndReminders()
+            handler.postDelayed(this, 5_000)
+        }
+    }
     private var errorItem: PlayItem? = null
     private var errorPos = 0L
 
@@ -337,7 +349,18 @@ class PlayerActivity : ComponentActivity() {
         bandwidthMeter = meter
 
         // Son 30 saniyeyi bellekte tut: kısa geri sarmalar internetten yeniden indirmeden anında olur
+        val buffers = when (Graph.store.bufferMode) {
+            "high" -> intArrayOf(60_000, 120_000, 5_000, 10_000)
+            "max" -> intArrayOf(90_000, 180_000, 10_000, 20_000)
+            else -> intArrayOf(
+                DefaultLoadControl.DEFAULT_MIN_BUFFER_MS,
+                DefaultLoadControl.DEFAULT_MAX_BUFFER_MS,
+                DefaultLoadControl.DEFAULT_BUFFER_FOR_PLAYBACK_MS,
+                DefaultLoadControl.DEFAULT_BUFFER_FOR_PLAYBACK_AFTER_REBUFFER_MS,
+            )
+        }
         val loadControl = DefaultLoadControl.Builder()
+            .setBufferDurationsMs(buffers[0], buffers[1], buffers[2], buffers[3])
             .setBackBuffer(30_000, true)
             .build()
 
@@ -357,6 +380,68 @@ class PlayerActivity : ComponentActivity() {
         playCurrent()
         handler.removeCallbacks(ticker)
         handler.postDelayed(ticker, TICK_MS)
+        handler.removeCallbacks(periodic)
+        handler.postDelayed(periodic, 2_000)
+    }
+
+    /** Uyku zamanlayıcısı ve program hatırlatmaları (5 sn'de bir). */
+    private fun checkSleepAndReminders() {
+        val now = System.currentTimeMillis()
+        val sleepAt = Graph.sleepAt
+        if (sleepAt > 0) {
+            val left = sleepAt - now
+            if (left <= 0) {
+                Graph.sleepAt = 0
+                Graph.sleepMinutes = 0
+                savePosition()
+                finishAffinity()
+                return
+            }
+            if (left <= 60_000 && !sleepWarned) {
+                sleepWarned = true
+                infoView.text = "Uyku zamanlayıcısı: yayın 1 dakika sonra kapanacak"
+                infoView.visibility = View.VISIBLE
+                handler.removeCallbacks(hideInfo)
+                handler.postDelayed(hideInfo, 10_000)
+            }
+        }
+
+        val r = dueReminder(now)
+        if (r == null) {
+            ui.reminder = null
+            return
+        }
+        val cur = current
+        if (cur != null && cur.isLive && cur.channelId == r.channelId && now >= r.start) {
+            Graph.store.removeReminder(r.key)   // zaten o kanaldayız
+            ui.reminder = null
+            return
+        }
+        if (now >= r.start && Graph.store.reminderAutoSwitch && ui.panel is OverlayPanel.None) {
+            goToReminder(r)
+            return
+        }
+        ui.reminder = r
+    }
+
+    private fun goToReminder(r: Reminder) {
+        Graph.store.removeReminder(r.key)
+        ui.reminder = null
+        val idx = PlaybackQueue.items.indexOfFirst { it.isLive && it.channelId == r.channelId }
+        if (idx >= 0) {
+            PlaybackQueue.index = idx
+        } else {
+            val ch = Graph.repo.cachedChannel(r.channelId) ?: run {
+                toast("${r.channelName} listede bulunamadı")
+                return
+            }
+            savePosition()
+            liveBackup = null
+            PlaybackQueue.items = listOf(ch.toPlayItem())
+            PlaybackQueue.index = 0
+        }
+        toast("Hatırlatma: ${r.title} · ${r.channelName}")
+        playCurrent()
     }
 
     /** Ses uyumluluk modunda Dolby/DTS aktarımı kapatılır; ses cihazın kendi çözücüsüyle PCM'e çevrilir. */
@@ -698,6 +783,25 @@ class PlayerActivity : ComponentActivity() {
             }
             return super.dispatchKeyEvent(event)
         }
+        if (event.action == KeyEvent.ACTION_UP && event.keyCode == swallowUpKey) {
+            swallowUpKey = -1
+            return true
+        }
+        val reminder = ui.reminder
+        if (reminder != null) {
+            val k = event.keyCode
+            val isOk = k == KeyEvent.KEYCODE_DPAD_CENTER || k == KeyEvent.KEYCODE_ENTER || k == KeyEvent.KEYCODE_NUMPAD_ENTER
+            if (isOk || k == KeyEvent.KEYCODE_BACK) {
+                if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) {
+                    swallowUpKey = k
+                    if (isOk) goToReminder(reminder) else {
+                        Graph.store.removeReminder(reminder.key)
+                        ui.reminder = null
+                    }
+                }
+                return true
+            }
+        }
         if (event.keyCode == KeyEvent.KEYCODE_BACK) {
             if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) {
                 // Önce açık bilgi çubuğunu kapat, arşivden izlerken canlıya dön
@@ -717,6 +821,21 @@ class PlayerActivity : ComponentActivity() {
             }
         }
         val item = current
+        if (item != null && item.isLive && event.action == KeyEvent.ACTION_UP &&
+            (event.keyCode == KeyEvent.KEYCODE_DPAD_CENTER || event.keyCode == KeyEvent.KEYCODE_ENTER ||
+                event.keyCode == KeyEvent.KEYCODE_NUMPAD_ENTER)
+        ) {
+            if (!liveOkLong) {
+                if (ui.digits.isNotEmpty()) {
+                    handler.removeCallbacks(commitDigits)
+                    jumpToNumber()
+                } else {
+                    openChannelList()
+                }
+            }
+            liveOkLong = false
+            return true
+        }
         if (item != null && item.isLive && event.action == KeyEvent.ACTION_DOWN) {
             val code = event.keyCode
             when {
@@ -727,13 +846,12 @@ class PlayerActivity : ComponentActivity() {
                     return true
                 }
                 code == KeyEvent.KEYCODE_DPAD_CENTER || code == KeyEvent.KEYCODE_ENTER || code == KeyEvent.KEYCODE_NUMPAD_ENTER -> {
+                    // Kısa basış: kanal listesi (bırakınca). Basılı tutma: ses, altyazı ve uyku menüsü
                     if (event.repeatCount == 0) {
-                        if (ui.digits.isNotEmpty()) {
-                            handler.removeCallbacks(commitDigits)
-                            jumpToNumber()
-                        } else {
-                            openChannelList()
-                        }
+                        liveOkLong = false
+                    } else if (!liveOkLong && event.eventTime - event.downTime >= 550) {
+                        liveOkLong = true
+                        openTrackMenu()
                     }
                     return true
                 }
@@ -1010,6 +1128,15 @@ class PlayerActivity : ComponentActivity() {
                 }
             },
             actions = actions,
+            sleepMinutes = if (Graph.sleepAt > 0) Graph.sleepMinutes else 0,
+            sleepLeftMin = Graph.sleepAt.takeIf { it > 0 }?.let { ((it - System.currentTimeMillis()) / 60_000 + 1).toInt() },
+            onSleep = { m ->
+                Graph.sleepMinutes = m
+                Graph.sleepAt = if (m == 0) 0 else System.currentTimeMillis() + m * 60_000L
+                sleepWarned = false
+                toast(if (m == 0) "Uyku zamanlayıcısı kapatıldı" else "Yayın $m dakika sonra kapanacak")
+                refreshTrackMenu()
+            },
         )
     }
 

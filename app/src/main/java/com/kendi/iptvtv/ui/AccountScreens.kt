@@ -44,6 +44,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import android.widget.Toast
 import com.kendi.iptvtv.Graph
+import com.kendi.iptvtv.player.play
 import com.kendi.iptvtv.data.Account
 import com.kendi.iptvtv.data.AccountType
 import com.kendi.iptvtv.data.normalizeServer
@@ -321,6 +322,19 @@ fun HomeScreen(nav: Nav) {
         Updater.checkIfDue(context, repo.http)
     }
 
+    // "Açılışta son kanal": oturumun ilk ana sayfa açılışında son izlenen kanalı başlat
+    LaunchedEffect(Unit) {
+        if (Graph.autoStartDone) return@LaunchedEffect
+        Graph.autoStartDone = true
+        if (!Graph.store.autoStartLive) return@LaunchedEffect
+        val accId = acc?.id ?: return@LaunchedEffect
+        val lastId = Graph.store.recentLive.value.firstOrNull { it.startsWith("$accId|") }?.substringAfter('|')
+            ?: return@LaunchedEffect
+        val chs = runCatching { repo.liveChannels() }.getOrNull() ?: return@LaunchedEffect
+        val idx = chs.indexOfFirst { it.id == lastId }
+        if (idx >= 0) context.play(chs.map { it.toPlayItem() }, idx)
+    }
+
     Column(
         Modifier
             .fillMaxSize()
@@ -423,6 +437,9 @@ fun SettingsScreen(nav: Nav) {
     var audioCompat by remember { mutableStateOf(store.audioCompat) }
     var livePreview by remember { mutableStateOf(store.livePreview) }
     var multiView by remember { mutableStateOf(store.multiView) }
+    var remAuto by remember { mutableStateOf(store.reminderAutoSwitch) }
+    var autoStart by remember { mutableStateOf(store.autoStartLive) }
+    var buffer by remember { mutableStateOf(store.bufferMode) }
     var subSize by remember { mutableStateOf(store.subtitleSize) }
     var introSec by remember { mutableStateOf(store.introSkipSec) }
     var nextMode by remember { mutableStateOf(store.nextMode) }
@@ -488,6 +505,34 @@ fun SettingsScreen(nav: Nav) {
         Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             TvButton("Açık", selected = multiView) { multiView = true; store.multiView = true }
             TvButton("Kapalı", selected = !multiView) { multiView = false; store.multiView = false }
+        }
+
+        Spacer(Modifier.height(32.dp))
+        Text("Hatırlatıcı", fontWeight = FontWeight.SemiBold)
+        Text("Yayın akışında henüz başlamamış bir programda OK'e basarak hatırlatma kurulur. Başlamasına 1 dakika kala uyarı çıkar. Uygulama açıkken çalışır.", color = Muted)
+        Spacer(Modifier.height(12.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            TvButton("Başlayınca kanala geç", selected = remAuto) { remAuto = true; store.reminderAutoSwitch = true }
+            TvButton("Sadece uyar", selected = !remAuto) { remAuto = false; store.reminderAutoSwitch = false }
+        }
+
+        Spacer(Modifier.height(32.dp))
+        Text("Açılışta son kanal", fontWeight = FontWeight.SemiBold)
+        Text("Uygulama açılınca son izlediğiniz canlı kanal doğrudan başlar. Geri tuşuyla ana sayfaya dönersiniz.", color = Muted)
+        Spacer(Modifier.height(12.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            TvButton("Açık", selected = autoStart) { autoStart = true; store.autoStartLive = true }
+            TvButton("Kapalı", selected = !autoStart) { autoStart = false; store.autoStartLive = false }
+        }
+
+        Spacer(Modifier.height(32.dp))
+        Text("Arabellek (ön yükleme)", fontWeight = FontWeight.SemiBold)
+        Text("Yayınlar sık takılıyorsa artırın. Açılış birkaç saniye uzar ve canlı yayın biraz geriden gelir, ama donma azalır.", color = Muted)
+        Spacer(Modifier.height(12.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            TvButton("Normal", selected = buffer == "normal") { buffer = "normal"; store.bufferMode = "normal" }
+            TvButton("Yüksek", selected = buffer == "high") { buffer = "high"; store.bufferMode = "high" }
+            TvButton("Çok yüksek", selected = buffer == "max") { buffer = "max"; store.bufferMode = "max" }
         }
 
         Spacer(Modifier.height(32.dp))
