@@ -22,6 +22,10 @@ object Graph {
     var sleepAt = 0L
     var sleepMinutes = 0
 
+    /** Oynatma hızı ve görüntü oranı (uygulama açık kaldıkça geçerli). */
+    var playbackSpeed = 1f
+    var resizeMode = 0   // 0 sığdır, 1 doldur (kırp), 2 esnet
+
     fun init(context: Context) {
         store = Store(context.applicationContext)
         repo = Repository(store)

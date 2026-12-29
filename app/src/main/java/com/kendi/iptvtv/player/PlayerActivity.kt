@@ -122,6 +122,8 @@ class PlayerActivity : ComponentActivity() {
     /** "Baştan izle" ile arşive geçildiyse, Geri tuşuyla dönülecek canlı liste */
     private var liveBackup: Pair<List<PlayItem>, Int>? = null
     private var liveOkLong = false
+    private var statsOn = false
+    private val hideControls = Runnable { if (ui.panel is OverlayPanel.Controls) closePanel() }
     private var swallowUpKey = -1
     private var sleepWarned = false
     private val periodic = object : Runnable {
@@ -169,6 +171,147 @@ class PlayerActivity : ComponentActivity() {
         override fun onClose() {
             finish()
         }
+
+        override fun onPlayPause() {
+            val p = player ?: return
+            if (p.isPlaying) p.pause() else p.play()
+            refreshControls()
+            scheduleHideControls()
+        }
+
+        override fun onSeekBy(deltaMs: Long) {
+            queueSeek(deltaMs)
+            scheduleHideControls()
+        }
+
+        override fun onPrevItem() {
+            if (PlaybackQueue.index <= 0) return
+            savePosition()
+            closePanel()
+            PlaybackQueue.index--
+            playCurrent()
+        }
+
+        override fun onNextItem() {
+            closePanel()
+            goNext()
+        }
+
+        override fun onControlCard(id: String) {
+            scheduleHideControls()
+            when (id) {
+                "audio", "subs" -> openTrackMenu()
+                "episodes" -> openPanel(OverlayPanel.Channels(PlaybackQueue.items, PlaybackQueue.index, title = "BÖLÜMLER"))
+                "speed" -> {
+                    val speeds = listOf(1f, 1.25f, 1.5f, 2f, 0.75f)
+                    val i = speeds.indexOfFirst { kotlin.math.abs(it - Graph.playbackSpeed) < 0.01f }
+                    Graph.playbackSpeed = speeds[(i + 1) % speeds.size]
+                    player?.setPlaybackSpeed(Graph.playbackSpeed)
+                }
+                "aspect" -> {
+                    Graph.resizeMode = (Graph.resizeMode + 1) % 3
+                    applyResizeMode()
+                }
+                "sleep" -> {
+                    val steps = listOf(0, 30, 60, 90, 120)
+                    val cur = if (Graph.sleepAt > 0) Graph.sleepMinutes else 0
+                    val m = steps[(steps.indexOf(cur).coerceAtLeast(0) + 1) % steps.size]
+                    Graph.sleepMinutes = m
+                    Graph.sleepAt = if (m == 0) 0 else System.currentTimeMillis() + m * 60_000L
+                    sleepWarned = false
+                }
+                "stats" -> {
+                    statsOn = !statsOn
+                    if (statsOn) showStats() else hideStats()
+                }
+            }
+            refreshControls()
+        }
+    }
+
+    private fun scheduleHideControls() {
+        handler.removeCallbacks(hideControls)
+        handler.postDelayed(hideControls, 6_000)
+    }
+
+    private fun applyResizeMode() {
+        playerView.resizeMode = when (Graph.resizeMode) {
+            1 -> androidx.media3.ui.AspectRatioFrameLayout.RESIZE_MODE_ZOOM
+            2 -> androidx.media3.ui.AspectRatioFrameLayout.RESIZE_MODE_FILL
+            else -> androidx.media3.ui.AspectRatioFrameLayout.RESIZE_MODE_FIT
+        }
+    }
+
+    /** Dizi/film kontrollerini açar; [focusCards] ise odak alttaki ayar kartlarında başlar. */
+    private fun openControls(focusCards: Boolean) {
+        val item = current ?: return
+        if (item.isLive || player == null) return
+        refreshControls(force = true)
+        openPanel(OverlayPanel.Controls(focusCards))
+        scheduleHideControls()
+    }
+
+    /** Kontrollerdeki süre, kalite ve ayar bilgilerini tazeler (açıkken yarım saniyede bir). */
+    private fun refreshControls(force: Boolean = false) {
+        if (!force && ui.panel !is OverlayPanel.Controls) return
+        val p = player ?: return
+        val item = current ?: return
+        if (item.isLive) {
+            ui.controls = null
+            return
+        }
+        val dur = p.duration.takeIf { it > 0 } ?: 0L
+        val pos = p.currentPosition
+        val chips = mutableListOf<String>()
+        p.videoFormat?.let { v ->
+            if (v.height > 0) chips += "${v.height}p"
+            if (v.frameRate > 0) chips += "${kotlin.math.round(v.frameRate).toInt()} FPS"
+        }
+        p.audioFormat?.let { a ->
+            listOfNotNull(codecName(a.sampleMimeType), channelsLabel(a.channelCount)).joinToString(" ").takeIf { it.isNotBlank() }?.let { chips += it.uppercase() }
+        }
+        var audioLabel = "Varsayılan"
+        var subLabel = "Kapalı"
+        for (g in p.currentTracks.groups) for (i in 0 until g.length) {
+            if (!g.isTrackSelected(i)) continue
+            val f = g.getTrackFormat(i)
+            val name = languageName(f.language) ?: f.label
+            if (g.type == C.TRACK_TYPE_AUDIO && name != null) audioLabel = name + (channelsLabel(f.channelCount)?.let { " $it" } ?: "")
+            if (g.type == C.TRACK_TYPE_TEXT && name != null) subLabel = name
+        }
+        val m = item.meta
+        val episode = isEpisode(item)
+        val cards = mutableListOf(
+            ControlCard("audio", "♪", "Ses", audioLabel),
+            ControlCard("subs", "T", "Altyazı", subLabel),
+        )
+        if (episode) cards += ControlCard("episodes", "≡", "Bölümler", "${PlaybackQueue.items.size} bölüm")
+        cards += ControlCard("speed", "×", "Hız", "${Graph.playbackSpeed.toString().removeSuffix(".0")}x")
+        cards += ControlCard("aspect", "▭", "Görüntü", listOf("Sığdır", "Doldur", "Esnet")[Graph.resizeMode])
+        cards += ControlCard(
+            "sleep", "☾", "Uyku",
+            if (Graph.sleepAt > 0) "${((Graph.sleepAt - System.currentTimeMillis()) / 60_000 + 1).coerceAtLeast(1)} dk" else "Kapalı",
+        )
+        cards += ControlCard("stats", "i", "Ayrıntılar", if (statsOn) "Açık" else "Kapalı")
+        val endsAt = if (dur > 0) {
+            val left = ((dur - pos) / Graph.playbackSpeed.coerceAtLeast(0.25f)).toLong()
+            com.kendi.iptvtv.ui.formatTime(System.currentTimeMillis() + left)
+        } else null
+        ui.controls = ControlsInfo(
+            title = m?.title ?: item.title,
+            subtitle = if (m?.kind == "series") {
+                "Sezon ${m.season} · Bölüm ${m.episode}" + (m.episodeTitle?.let { " — $it" } ?: "")
+            } else item.subtitle,
+            positionMs = pos,
+            durationMs = dur,
+            bufferedMs = p.bufferedPosition,
+            playing = p.isPlaying,
+            chips = chips,
+            endsAt = endsAt,
+            hasPrev = episode && PlaybackQueue.index > 0,
+            hasNext = episode && hasNext(),
+            cards = cards,
+        )
     }
 
     /** Ses kanalı değişince görüntü donmasın diye bulunulan noktaya yeniden konumlan. */
@@ -211,6 +354,7 @@ class PlayerActivity : ComponentActivity() {
 
     private val ticker = object : Runnable {
         override fun run() {
+            refreshControls()
             tick()
             handler.postDelayed(this, TICK_MS)
         }
@@ -250,10 +394,9 @@ class PlayerActivity : ComponentActivity() {
             keepScreenOn = true
             setShowSubtitleButton(true)
             // Kontroller açılınca sağ üstte görüntü/ses/altyazı bilgisini göster
-            setControllerVisibilityListener(PlayerView.ControllerVisibilityListener { visibility ->
-                if (visibility == View.VISIBLE) showStats() else hideStats()
-            })
+            // Ayrıntılar (görüntü/ses bilgisi) artık kontrollerdeki "Ayrıntılar" kartıyla açılıp kapanıyor
         }
+        applyResizeMode()
         infoView = TextView(this).apply {
             textSize = 22f
             setTextColor(Color.WHITE)
@@ -277,7 +420,7 @@ class PlayerActivity : ComponentActivity() {
                 ViewGroup.LayoutParams.WRAP_CONTENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT,
                 Gravity.TOP or Gravity.END,
-            ).apply { setMargins(48, 40, 48, 0) }
+            ).apply { setMargins(48, 130, 48, 0) }
         }
         subtitleOverlay = SubtitleView(this).apply {
             layoutParams = FrameLayout.LayoutParams(
@@ -541,7 +684,9 @@ class PlayerActivity : ComponentActivity() {
 
         playerView.setShowFastForwardButton(!item.isLive)
         playerView.setShowRewindButton(!item.isLive)
-        playerView.useController = !item.isLive
+        // Kendi kontrollerimizi kullanıyoruz; oynatıcının hazır kontrol çubuğu kapalı
+        playerView.useController = false
+        player?.setPlaybackSpeed(if (item.isLive) 1f else Graph.playbackSpeed)
         if (item.isLive) {
             playerView.hideController()
             infoView.visibility = View.GONE
@@ -772,6 +917,7 @@ class PlayerActivity : ComponentActivity() {
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
         // Açık bir panel varsa tuşlar ona gider; Geri paneli kapatır (hata ekranında oynatıcıyı kapatır)
+        if (ui.panel is OverlayPanel.Controls && event.action == KeyEvent.ACTION_DOWN) scheduleHideControls()
         if (ui.panel !is OverlayPanel.None) {
             val isBack = event.keyCode == KeyEvent.KEYCODE_BACK
             val isMenu = ui.panel is OverlayPanel.Tracks && (event.keyCode == KeyEvent.KEYCODE_MENU ||
@@ -920,9 +1066,23 @@ class PlayerActivity : ComponentActivity() {
                 KeyEvent.KEYCODE_MEDIA_AUDIO_TRACK, KeyEvent.KEYCODE_SETTINGS -> {
                     openTrackMenu(); return true
                 }
-                // Dizi/filmde kontroller kapalıyken aşağı tuşu ses ve altyazı menüsünü açar
-                KeyEvent.KEYCODE_DPAD_DOWN -> if (!item.isLive && !playerView.isControllerFullyVisible) {
-                    openTrackMenu(); return true
+                // Dizi/filmde: aşağı tuşu kontrolleri ayar kartlarıyla, OK ve yukarı oynat düğmesiyle açar
+                KeyEvent.KEYCODE_DPAD_DOWN -> if (!item.isLive) {
+                    openControls(focusCards = true); return true
+                }
+                KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_NUMPAD_ENTER,
+                KeyEvent.KEYCODE_DPAD_UP -> if (!item.isLive) {
+                    openControls(focusCards = false); return true
+                }
+                KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE, KeyEvent.KEYCODE_MEDIA_PLAY, KeyEvent.KEYCODE_MEDIA_PAUSE -> if (!item.isLive) {
+                    player?.let { p ->
+                        when (event.keyCode) {
+                            KeyEvent.KEYCODE_MEDIA_PLAY -> p.play()
+                            KeyEvent.KEYCODE_MEDIA_PAUSE -> p.pause()
+                            else -> if (p.isPlaying) p.pause() else p.play()
+                        }
+                    }
+                    openControls(focusCards = false); return true
                 }
             }
         }

@@ -44,6 +44,13 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.input.key.type
+import androidx.compose.ui.input.key.onKeyEvent
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.foundation.focusable
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import com.kendi.iptvtv.Graph
@@ -70,11 +77,30 @@ class PlayerUiState {
     var liveBarVisible by mutableStateOf(false)
     var digits by mutableStateOf("")
     var reminder by mutableStateOf<com.kendi.iptvtv.data.Reminder?>(null)
+    var controls by mutableStateOf<ControlsInfo?>(null)
 }
+
+/** Dizi/film oynatıcı kontrollerinin anlık bilgisi. */
+data class ControlsInfo(
+    val title: String,
+    val subtitle: String?,
+    val positionMs: Long,
+    val durationMs: Long,
+    val bufferedMs: Long,
+    val playing: Boolean,
+    val chips: List<String>,
+    val endsAt: String?,
+    val hasPrev: Boolean,
+    val hasNext: Boolean,
+    val cards: List<ControlCard>,
+)
+
+data class ControlCard(val id: String, val glyph: String, val title: String, val value: String)
 
 sealed interface OverlayPanel {
     data object None : OverlayPanel
-    data class Channels(val items: List<PlayItem>, val current: Int, val multiView: Boolean = false) : OverlayPanel
+    data class Channels(val items: List<PlayItem>, val current: Int, val multiView: Boolean = false, val title: String = "KANAL LİSTESİ") : OverlayPanel
+    data class Controls(val focusCards: Boolean) : OverlayPanel
     data class Tracks(val data: TrackMenuData) : OverlayPanel
     data class Error(val data: ErrorInfo) : OverlayPanel
 }
@@ -124,6 +150,11 @@ interface OverlayCallbacks {
     fun onRetry()
     fun onOpenVlc()
     fun onClose()
+    fun onPlayPause() {}
+    fun onSeekBy(deltaMs: Long) {}
+    fun onPrevItem() {}
+    fun onNextItem() {}
+    fun onControlCard(id: String) {}
 }
 
 // ---------------- Kök ----------------
@@ -180,6 +211,7 @@ fun PlayerOverlay(ui: PlayerUiState, cb: OverlayCallbacks) {
                     is OverlayPanel.Channels -> ChannelListPanel(panel, cb, Modifier.align(Alignment.CenterStart))
                     is OverlayPanel.Tracks -> TrackPanel(panel.data, Modifier.align(Alignment.CenterEnd))
                     is OverlayPanel.Error -> ErrorPanel(panel.data, cb)
+                    is OverlayPanel.Controls -> ui.controls?.let { VodControls(it, panel.focusCards, cb) }
                     OverlayPanel.None -> Unit
                 }
             }
@@ -301,8 +333,8 @@ private fun ChannelListPanel(panel: OverlayPanel.Channels, cb: OverlayCallbacks,
             .padding(horizontal = 12.dp, vertical = 18.dp)
     ) {
         Row(Modifier.padding(horizontal = 6.dp, vertical = 4.dp)) {
-            Text("KANAL LİSTESİ", color = Muted, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
-            Text("${panel.items.size} kanal", color = Muted, fontSize = 12.sp)
+            Text(panel.title, color = Muted, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+            Text("${panel.items.size} " + if (panel.title == "BÖLÜMLER") "bölüm" else "kanal", color = Muted, fontSize = 12.sp)
         }
         if (panel.multiView) {
             Text(
@@ -346,7 +378,7 @@ private fun ChannelListPanel(panel: OverlayPanel.Channels, cb: OverlayCallbacks,
                             .padding(horizontal = 8.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Text(item.subtitle.orEmpty(), color = if (focused) Color.White else Muted, fontSize = 12.sp, modifier = Modifier.width(30.dp), maxLines = 1)
+                        Text(item.subtitle.orEmpty(), color = if (focused) Color.White else Muted, fontSize = 12.sp, modifier = Modifier.width(if (panel.title == "BÖLÜMLER") 52.dp else 30.dp), maxLines = 1)
                         Box(
                             Modifier
                                 .size(34.dp)
@@ -712,4 +744,209 @@ private fun formatClock(ms: Long): String {
     val m = (s % 3600) / 60
     val sec = s % 60
     return if (h > 0) "%d:%02d:%02d".format(h, m, sec) else "%02d:%02d".format(m, sec)
+}
+
+// ---------------- Dizi/film kontrolleri ----------------
+
+@Composable
+private fun VodControls(info: ControlsInfo, focusCards: Boolean, cb: OverlayCallbacks) {
+    val playFr = remember { FocusRequester() }
+    val cardFr = remember { FocusRequester() }
+    LaunchedEffect(Unit) {
+        delay(60)
+        runCatching { (if (focusCards) cardFr else playFr).requestFocus() }
+    }
+    val now by rememberNow()
+    Box(Modifier.fillMaxSize()) {
+        Box(
+            Modifier
+                .fillMaxWidth()
+                .height(130.dp)
+                .background(androidx.compose.ui.graphics.Brush.verticalGradient(listOf(Color(0xCC05070C), Color.Transparent)))
+        )
+        Box(
+            Modifier
+                .align(Alignment.BottomCenter)
+                .fillMaxWidth()
+                .fillMaxHeight(0.62f)
+                .background(androidx.compose.ui.graphics.Brush.verticalGradient(0f to Color.Transparent, 0.45f to Color(0xD905070C), 1f to Color(0xF505070C)))
+        )
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 36.dp, vertical = 22.dp),
+            verticalAlignment = Alignment.Top,
+        ) {
+            Column(Modifier.weight(1f)) {
+                Text(info.title, fontSize = 22.sp, fontWeight = FontWeight.ExtraBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                info.subtitle?.let { Text(it, fontSize = 13.sp, color = Color(0xFFC7CFDB), maxLines = 1, overflow = TextOverflow.Ellipsis) }
+            }
+            Column(horizontalAlignment = Alignment.End) {
+                Text(formatTime(now), fontSize = 22.sp, fontWeight = FontWeight.Bold)
+                info.endsAt?.let { Text("Bitiş $it", fontSize = 12.sp, color = Color(0xFFC7CFDB)) }
+            }
+        }
+
+        Column(
+            Modifier
+                .align(Alignment.BottomCenter)
+                .fillMaxWidth()
+                .padding(horizontal = 36.dp, vertical = 22.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(formatClock(info.positionMs), fontSize = 12.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.width(64.dp))
+                SeekBar(info, cb, Modifier.weight(1f))
+                Text(
+                    if (info.durationMs > 0) formatClock(info.durationMs) else "--:--",
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    textAlign = androidx.compose.ui.text.style.TextAlign.End,
+                    modifier = Modifier.width(64.dp),
+                )
+            }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Row(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    info.chips.forEach { c ->
+                        Text(
+                            c,
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            modifier = Modifier
+                                .border(1.dp, Color(0x59FFFFFF), RoundedCornerShape(5.dp))
+                                .padding(horizontal = 7.dp, vertical = 3.dp),
+                        )
+                    }
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                    if (info.hasPrev || info.hasNext) RoundButton("|◀", 40, enabled = info.hasPrev) { cb.onPrevItem() }
+                    RoundButton("−10", 40) { cb.onSeekBy(-10_000) }
+                    RoundButton(if (info.playing) "❚❚" else "▶", 54, primary = true, modifier = Modifier.focusRequester(playFr)) { cb.onPlayPause() }
+                    RoundButton("+10", 40) { cb.onSeekBy(10_000) }
+                    if (info.hasPrev || info.hasNext) RoundButton("▶|", 40, enabled = info.hasNext) { cb.onNextItem() }
+                }
+                Spacer(Modifier.weight(1f))
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                info.cards.forEachIndexed { i, c ->
+                    FocusCard(
+                        onClick = { cb.onControlCard(c.id) },
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(52.dp)
+                            .then(if (i == 0) Modifier.focusRequester(cardFr) else Modifier),
+                        color = Color(0xE61E2638),
+                        focusedColor = Color.White,
+                        shape = RoundedCornerShape(12.dp),
+                        focusScale = 1.05f,
+                    ) { focused ->
+                        Row(
+                            Modifier
+                                .fillMaxSize()
+                                .padding(horizontal = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Box(
+                                Modifier
+                                    .size(26.dp)
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(if (focused) FocusBlue else Color(0x1AFFFFFF)),
+                                contentAlignment = Alignment.Center,
+                            ) { Text(c.glyph, fontSize = 12.sp, fontWeight = FontWeight.ExtraBold, color = Color.White) }
+                            Spacer(Modifier.width(8.dp))
+                            Column {
+                                Text(c.title, fontSize = 12.sp, fontWeight = FontWeight.Bold, color = if (focused) Color(0xFF0B0F17) else Color.White, maxLines = 1)
+                                Text(c.value, fontSize = 10.sp, color = if (focused) Color(0xFF3B4558) else Muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun RoundButton(
+    label: String,
+    sizeDp: Int,
+    primary: Boolean = false,
+    enabled: Boolean = true,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit,
+) {
+    FocusCard(
+        onClick = { if (enabled) onClick() },
+        modifier = modifier.size(sizeDp.dp),
+        color = if (primary) Color.White else Color(0x1FFFFFFF),
+        focusedColor = if (primary) Color.White else FocusBlue,
+        shape = CircleShape,
+        focusScale = 1.12f,
+    ) { focused ->
+        Text(
+            label,
+            fontSize = if (primary) 18.sp else 12.sp,
+            fontWeight = FontWeight.ExtraBold,
+            color = when {
+                !enabled -> Color(0x66FFFFFF)
+                primary -> Color(0xFF0B0F17)
+                else -> Color.White
+            },
+            modifier = Modifier.align(Alignment.Center),
+        )
+        if (primary && focused) {
+            Box(
+                Modifier
+                    .fillMaxSize()
+                    .border(3.dp, Accent, CircleShape)
+            )
+        }
+    }
+}
+
+/** Kumandayla ◀ ▶ basınca saran ilerleme çubuğu. */
+@Composable
+private fun SeekBar(info: ControlsInfo, cb: OverlayCallbacks, modifier: Modifier) {
+    var focused by remember { mutableStateOf(false) }
+    val dur = info.durationMs.coerceAtLeast(1)
+    val played = (info.positionMs.toFloat() / dur).coerceIn(0f, 1f)
+    val buffered = (info.bufferedMs.toFloat() / dur).coerceIn(0f, 1f)
+    androidx.compose.foundation.layout.BoxWithConstraints(
+        modifier
+            .height(26.dp)
+            .onFocusChanged { focused = it.isFocused }
+            .onKeyEvent { e ->
+                if (e.type != KeyEventType.KeyDown) return@onKeyEvent false
+                val step = if (e.nativeKeyEvent.repeatCount > 0) 30_000L else 10_000L
+                when (e.key) {
+                    Key.DirectionLeft -> { cb.onSeekBy(-step); true }
+                    Key.DirectionRight -> { cb.onSeekBy(step); true }
+                    Key.DirectionCenter, Key.Enter, Key.NumPadEnter -> { cb.onPlayPause(); true }
+                    else -> false
+                }
+            }
+            .focusable(),
+        contentAlignment = Alignment.CenterStart,
+    ) {
+        val barH = if (focused) 8.dp else 5.dp
+        Box(
+            Modifier
+                .fillMaxWidth()
+                .height(barH)
+                .clip(RoundedCornerShape(50))
+                .background(Color(0x38FFFFFF))
+        ) {
+            Box(Modifier.fillMaxWidth(buffered).fillMaxHeight().background(Color(0x66FFFFFF)))
+            Box(Modifier.fillMaxWidth(played).fillMaxHeight().background(Accent))
+        }
+        val thumb = if (focused) 18.dp else 12.dp
+        Box(
+            Modifier
+                .padding(start = (maxWidth - thumb) * played)
+                .size(thumb)
+                .clip(CircleShape)
+                .background(Color.White)
+        )
+    }
 }
