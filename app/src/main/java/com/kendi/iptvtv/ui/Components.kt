@@ -56,6 +56,7 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.kendi.iptvtv.data.CAT_ALL
 import com.kendi.iptvtv.data.CAT_FAV
 import com.kendi.iptvtv.data.CAT_RECENT
@@ -387,16 +388,18 @@ fun CategoryColumn(
     selectedFocus: FocusRequester,
     modifier: Modifier = Modifier,
     recentCount: Int? = null,
+    extra: List<Pair<Category, Int>> = emptyList(),
 ) {
     val hasRecent = recentCount != null
-    val all = remember(categories, hasRecent) {
+    val all = remember(categories, hasRecent, extra) {
         val head = if (hasRecent) {
             listOf(Category(CAT_RECENT, "Son izlenenler"), Category(CAT_FAV, "Favoriler"), Category(CAT_ALL, "Tümü"))
         } else {
             listOf(Category(CAT_ALL, "Tümü"), Category(CAT_FAV, "Favoriler"))
         }
-        head + categories
+        extra.map { it.first } + head + categories
     }
+    val extraCounts = remember(extra) { extra.associate { it.first.id to it.second } }
     Column(modifier) {
         Text(title, style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
         Spacer(Modifier.height(12.dp))
@@ -407,7 +410,7 @@ fun CategoryColumn(
             contentPadding = PaddingValues(vertical = 4.dp, horizontal = 4.dp),
         ) {
             itemsIndexed(all) { _, cat ->
-                val count = when (cat.id) {
+                val count = extraCounts[cat.id] ?: when (cat.id) {
                     CAT_ALL -> totalCount
                     CAT_FAV -> favCount
                     CAT_RECENT -> recentCount ?: 0
@@ -418,10 +421,13 @@ fun CategoryColumn(
                     onClick = { onSelect(cat.id) },
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(48.dp)
-                        .then(if (isSelected) Modifier.focusRequester(selectedFocus) else Modifier),
+                        .height(44.dp)
+                        .then(if (isSelected) Modifier.focusRequester(selectedFocus) else Modifier)
+                        .then(if (isSelected) Modifier.border(2.dp, Accent.copy(alpha = 0.7f), RoundedCornerShape(10.dp)) else Modifier),
                     color = Color.Transparent,
+                    focusedColor = FocusBlue,
                     selected = isSelected,
+                    selectedColor = Color(0xFF1E2A44),
                     focusScale = 1.02f,
                 ) { _ ->
                     Row(
@@ -435,7 +441,8 @@ fun CategoryColumn(
                             modifier = Modifier.weight(1f),
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
-                            fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal,
+                            fontSize = 14.sp,
+                            fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
                         )
                         Text(count.toString(), color = Muted, style = MaterialTheme.typography.bodySmall)
                     }

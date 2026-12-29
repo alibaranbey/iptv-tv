@@ -69,7 +69,7 @@ class Repository(private val store: Store) {
     private val fullEpgCache = ConcurrentHashMap<String, Timed>()
 
     private fun clearCacheLocked() {
-        shortEpgCache.clear(); fullEpgCache.clear()
+        shortEpgCache.clear(); fullEpgCache.clear(); movieInfoCache.clear()
         liveCats = null; live = null
         vodCats = null; movies = null
         seriesCats = null; seriesList = null
@@ -113,7 +113,17 @@ class Repository(private val store: Store) {
         return c to s
     }
 
-    suspend fun movieInfo(movie: Movie): MovieInfo? = api?.takeIf { account?.type == AccountType.XTREAM }?.vodInfo(movie)
+    private val movieInfoCache = ConcurrentHashMap<String, MovieInfo>()
+
+    /** Film ayrıntısı (önbellekli: gezinirken üstteki büyük alan her seferinde yeniden istemesin). */
+    suspend fun movieInfo(movie: Movie): MovieInfo? {
+        movieInfoCache[movie.id]?.let { return it }
+        val info = api?.takeIf { account?.type == AccountType.XTREAM }?.vodInfo(movie) ?: return null
+        movieInfoCache[movie.id] = info
+        return info
+    }
+
+    fun peekMovieInfo(id: String): MovieInfo? = movieInfoCache[id]
 
     suspend fun seriesInfo(series: Series): SeriesInfo {
         val acc = account ?: throw IOException("Önce bir hesaba giriş yapın.")

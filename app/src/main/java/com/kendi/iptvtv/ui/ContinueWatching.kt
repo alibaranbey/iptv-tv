@@ -28,6 +28,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
@@ -70,7 +71,7 @@ fun ContinueWatchingRow(modifier: Modifier = Modifier) {
                 listOf(
                     PlayItem(
                         e.title, e.url, isLive = false, resumeKey = e.resumeKey,
-                        meta = WatchMeta("movie", e.id, e.title, e.image),
+                        meta = WatchMeta("movie", e.id, e.title, e.image, wideImage = e.wideImage),
                     )
                 ),
                 0,
@@ -94,7 +95,7 @@ fun ContinueWatchingRow(modifier: Modifier = Modifier) {
                             PlayItem(
                                 e.episodeTitle ?: e.title, e.url, isLive = false, resumeKey = e.resumeKey,
                                 subtitle = "S${e.season} B${e.episode}",
-                                meta = WatchMeta("series", e.id, e.title, e.image, e.episodeId, e.season, e.episode, e.episodeTitle),
+                                meta = WatchMeta("series", e.id, e.title, e.image, e.episodeId, e.season, e.episode, e.episodeTitle, e.wideImage),
                             )
                         ),
                         0,
@@ -112,7 +113,7 @@ fun ContinueWatchingRow(modifier: Modifier = Modifier) {
 
     Column(modifier) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Text("İzlemeye devam et", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
+            SectionHeader("İzlemeye devam et", trailing = Graph.store.activeProfile.name)
             Spacer(Modifier.width(16.dp))
             TvButton(if (editing) "Bitti" else "Düzenle", selected = editing) { editing = !editing }
             Spacer(Modifier.width(16.dp))
@@ -120,16 +121,16 @@ fun ContinueWatchingRow(modifier: Modifier = Modifier) {
                 when {
                     busy -> "Açılıyor…"
                     editing -> "Kaldırmak istediğiniz karta OK'a basın"
-                    else -> ""
+                    else -> "OK basılı tut: listeden kaldır"
                 },
                 color = Muted,
                 style = MaterialTheme.typography.bodySmall,
             )
         }
-        Spacer(Modifier.height(10.dp))
+        Spacer(Modifier.height(8.dp))
         LazyRow(
             horizontalArrangement = Arrangement.spacedBy(16.dp),
-            contentPadding = PaddingValues(vertical = 6.dp, horizontal = 4.dp),
+            contentPadding = PaddingValues(vertical = 8.dp, horizontal = 4.dp),
         ) {
             items(entries, key = { it.key }) { e ->
                 ContinueCard(
@@ -145,86 +146,99 @@ fun ContinueWatchingRow(modifier: Modifier = Modifier) {
 
 @Composable
 private fun ContinueCard(entry: HistoryEntry, editing: Boolean, onClick: () -> Unit, onLongClick: () -> Unit) {
+    val wide = entry.wideImage
     FocusCard(
         onClick = onClick,
         onLongClick = onLongClick,
-        modifier = Modifier
-            .width(330.dp)
-            .height(112.dp),
+        modifier = Modifier.width(260.dp),
+        color = androidx.compose.ui.graphics.Color.Transparent,
+        focusedColor = androidx.compose.ui.graphics.Color.Transparent,
         focusScale = 1.05f,
     ) { focused ->
-        Row(Modifier.fillMaxSize()) {
+        Column {
             Box(
                 Modifier
-                    .width(75.dp)
-                    .fillMaxHeight()
-                    .background(PanelLight)
+                    .fillMaxWidth()
+                    .height(146.dp)
+                    .clip(androidx.compose.foundation.shape.RoundedCornerShape(12.dp))
+                    .background(fallbackColor(entry.title))
             ) {
                 AsyncImage(
-                    model = entry.image,
+                    model = wide ?: entry.image,
                     contentDescription = null,
                     contentScale = ContentScale.Crop,
+                    alignment = if (wide != null) Alignment.Center else Alignment.TopCenter,
                     modifier = Modifier.fillMaxSize(),
                 )
-            }
-            Column(
-                Modifier
-                    .weight(1f)
-                    .fillMaxHeight()
-                    .padding(horizontal = 14.dp, vertical = 10.dp),
-                verticalArrangement = Arrangement.SpaceBetween,
-            ) {
-                Column {
-                    Text(entry.title, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    val sub = if (entry.kind == "series") {
-                        "S${entry.season} B${entry.episode}" + (entry.episodeTitle?.let { " · $it" } ?: "")
-                    } else {
-                        "Film"
-                    }
-                    Text(
-                        sub,
-                        color = if (focused) androidx.compose.ui.graphics.Color.White else Muted,
-                        style = MaterialTheme.typography.bodySmall,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
+                val label = when {
+                    entry.positionMs <= 0 -> "Baştan"
+                    entry.durationMs > 0 -> "${((entry.durationMs - entry.positionMs) / 60_000).coerceAtLeast(1)} dk kaldı"
+                    else -> formatPosition(entry.positionMs)
                 }
-                Column {
-                    val progress = if (entry.durationMs > 0) {
-                        (entry.positionMs.toFloat() / entry.durationMs).coerceIn(0f, 1f)
-                    } else 0f
-                    val label = when {
-                        entry.positionMs <= 0 -> "Baştan başla"
-                        entry.durationMs > 0 -> "Kalan ${((entry.durationMs - entry.positionMs) / 60_000).coerceAtLeast(1)} dk"
-                        else -> "${formatPosition(entry.positionMs)} noktasından devam"
-                    }
-                    Text(label, style = MaterialTheme.typography.labelSmall, color = if (focused) androidx.compose.ui.graphics.Color.White else Muted)
-                    Spacer(Modifier.height(4.dp))
-                    LinearProgressIndicator(
-                        progress = { progress },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(4.dp),
-                        color = Gold,
-                        trackColor = androidx.compose.ui.graphics.Color(0x33FFFFFF),
-                    )
-                }
-            }
-        }
-        if (editing) {
-            Box(
-                Modifier
-                    .fillMaxSize()
-                    .background(androidx.compose.ui.graphics.Color(0xB3000000)),
-                contentAlignment = Alignment.Center,
-            ) {
                 Text(
-                    "✕  Kaldır",
-                    color = androidx.compose.ui.graphics.Color(0xFFFF6B6B),
+                    label,
                     fontWeight = FontWeight.Bold,
-                    style = MaterialTheme.typography.titleMedium,
+                    style = MaterialTheme.typography.labelSmall,
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(8.dp)
+                        .clip(androidx.compose.foundation.shape.RoundedCornerShape(6.dp))
+                        .background(androidx.compose.ui.graphics.Color(0x99000000))
+                        .padding(horizontal = 7.dp, vertical = 3.dp),
                 )
+                val progress = if (entry.durationMs > 0) {
+                    (entry.positionMs.toFloat() / entry.durationMs).coerceIn(0f, 1f)
+                } else 0f
+                Box(
+                    Modifier
+                        .align(Alignment.BottomStart)
+                        .fillMaxWidth()
+                        .height(4.dp)
+                        .background(androidx.compose.ui.graphics.Color(0x33FFFFFF))
+                ) {
+                    Box(
+                        Modifier
+                            .fillMaxWidth(progress)
+                            .fillMaxHeight()
+                            .background(Accent)
+                    )
+                }
+                if (editing) {
+                    Box(
+                        Modifier
+                            .fillMaxSize()
+                            .background(androidx.compose.ui.graphics.Color(0xB3000000)),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            "✕  Kaldır",
+                            color = androidx.compose.ui.graphics.Color(0xFFFF6B6B),
+                            fontWeight = FontWeight.Bold,
+                            style = MaterialTheme.typography.titleMedium,
+                        )
+                    }
+                }
             }
+            Text(
+                entry.title,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.padding(top = 8.dp, start = 2.dp, end = 2.dp),
+            )
+            val sub = if (entry.kind == "series") {
+                "S${entry.season} · B${entry.episode}" + (entry.episodeTitle?.let { " — $it" } ?: "")
+            } else {
+                "Film"
+            }
+            Text(
+                sub,
+                color = if (focused) androidx.compose.ui.graphics.Color.White else Muted,
+                style = MaterialTheme.typography.bodySmall,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.padding(horizontal = 2.dp),
+            )
         }
     }
 }

@@ -42,6 +42,10 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import coil.compose.AsyncImage
@@ -56,25 +60,25 @@ import com.kendi.iptvtv.player.PlayItem
 import com.kendi.iptvtv.player.WatchMeta
 import com.kendi.iptvtv.player.play
 
-/** Arka plan görseli + okunabilirlik için koyu geçiş. */
+/** Fragmanı YouTube uygulamasında (yoksa tarayıcıda) açar. */
+private fun openTrailer(context: android.content.Context, trailer: String) {
+    val url = if (trailer.startsWith("http")) trailer else "https://www.youtube.com/watch?v=$trailer"
+    try {
+        context.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse(url)))
+    } catch (e: Exception) {
+        android.widget.Toast.makeText(context, "Fragmanı açacak bir uygulama bulunamadı", android.widget.Toast.LENGTH_LONG).show()
+    }
+}
+
 @Composable
-private fun Backdrop(image: String?) {
-    Box(Modifier.fillMaxSize()) {
-        if (!image.isNullOrBlank()) {
-            AsyncImage(
-                model = image,
-                contentDescription = null,
-                contentScale = ContentScale.Crop,
-                modifier = Modifier
-                    .fillMaxSize()
-                    .alpha(0.45f),
-            )
+private fun MetaRow(rating: String?, parts: List<String?>) {
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        RatingBadge(rating)
+        val text = parts.filterNotNull().filter { it.isNotBlank() }.joinToString("  ·  ")
+        if (text.isNotBlank()) {
+            Spacer(Modifier.width(10.dp))
+            Text(text, color = Color(0xFFC7CFDB), fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
-        Box(
-            Modifier
-                .fillMaxSize()
-                .background(Brush.horizontalGradient(listOf(Bg, Bg.copy(alpha = 0.9f), Bg.copy(alpha = 0.55f))))
-        )
     }
 }
 
@@ -91,8 +95,8 @@ fun MovieDetailScreen(movie: Movie) {
     var position by remember { mutableLongStateOf(store.position(resumeKey)) }
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { position = store.position(resumeKey) }
 
-    val info by produceState<MovieInfo?>(null, movie.id) {
-        value = runCatching { Graph.repo.movieInfo(movie) }.getOrNull()
+    val info by produceState(Graph.repo.peekMovieInfo(movie.id), movie.id) {
+        if (value == null) value = runCatching { Graph.repo.movieInfo(movie) }.getOrNull()
     }
     val firstFocus = rememberInitialFocus()
 
@@ -101,80 +105,54 @@ fun MovieDetailScreen(movie: Movie) {
             listOf(
                 PlayItem(
                     movie.name, movie.url, isLive = false, resumeKey = resumeKey,
-                    meta = WatchMeta("movie", movie.id, movie.name, movie.poster),
+                    meta = WatchMeta("movie", movie.id, movie.name, movie.poster, wideImage = info?.backdrop),
                 )
             ),
             0,
         )
     }
 
-    Box(Modifier.fillMaxSize()) {
-        Backdrop(info?.backdrop ?: movie.poster)
-        Row(
+    Box(
+        Modifier
+            .fillMaxSize()
+            .background(Ground)
+    ) {
+        val backdrop = info?.backdrop
+        HeroBackdrop(backdrop ?: movie.poster, isPoster = backdrop == null, fallback = fallbackColor(movie.name))
+        Column(
             Modifier
-                .fillMaxSize()
-                .padding(horizontal = 64.dp, vertical = 48.dp)
+                .fillMaxHeight()
+                .fillMaxWidth(0.62f)
+                .padding(start = 48.dp, top = 40.dp, end = 16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            Box(
-                Modifier
-                    .width(260.dp)
-                    .aspectRatio(2f / 3f)
-                    .clip(RoundedCornerShape(12.dp))
-                    .background(PanelLight)
-            ) {
-                AsyncImage(
-                    model = movie.poster,
-                    contentDescription = movie.name,
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier.fillMaxSize(),
-                )
-            }
-            Spacer(Modifier.width(40.dp))
-            Column(Modifier.weight(1f)) {
-                Text(movie.name, style = MaterialTheme.typography.displaySmall, fontWeight = FontWeight.Bold, maxLines = 2)
-                Spacer(Modifier.height(8.dp))
-                val meta = listOfNotNull(
-                    info?.year,
-                    info?.duration,
-                    movie.rating?.takeIf { it != "0" }?.let { "★ $it" },
-                    info?.genre,
-                ).joinToString("   ·   ")
-                if (meta.isNotBlank()) Text(meta, color = Muted)
-                Spacer(Modifier.height(24.dp))
-
-                Row(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-                    if (position > 0) {
-                        TvButton("Devam et (${formatPosition(position)})", modifier = Modifier.focusRequester(firstFocus)) {
-                            playMovie()
-                        }
-                        TvButton("Baştan oynat") {
-                            store.savePosition(resumeKey, 0)
-                            position = 0
-                            playMovie()
-                        }
-                    } else {
-                        TvButton("Oynat", modifier = Modifier.focusRequester(firstFocus)) { playMovie() }
+            Text(movie.name, fontSize = 34.sp, fontWeight = FontWeight.ExtraBold, lineHeight = 38.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            MetaRow(info?.rating ?: movie.rating, listOf(info?.year, info?.duration?.let { durationLabel(it) }, info?.genre))
+            val i = info
+            val people = listOfNotNull(i?.director?.let { "Yönetmen: $it" }, i?.cast?.let { "Oyuncular: $it" }).joinToString("   ")
+            if (people.isNotBlank()) Text(people, color = Muted, fontSize = 13.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            Text(
+                i?.plot ?: if (Graph.repo.account?.type == com.kendi.iptvtv.data.AccountType.XTREAM && i == null) "Bilgiler yükleniyor…" else "",
+                color = Color(0xFFD7DEEA),
+                fontSize = 15.sp,
+                lineHeight = 22.sp,
+                maxLines = 5,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Spacer(Modifier.height(6.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                if (position > 0) {
+                    TvButton("▶  Devam et · ${formatPosition(position)}", modifier = Modifier.focusRequester(firstFocus)) { playMovie() }
+                    TvButton("Baştan izle") {
+                        store.savePosition(resumeKey, 0)
+                        position = 0
+                        playMovie()
                     }
-                    TvButton(if (favK in favs) "★ Favorilerden çıkar" else "☆ Favorilere ekle") {
-                        store.toggleFavorite(favK)
-                    }
+                } else {
+                    TvButton("▶  Oynat", modifier = Modifier.focusRequester(firstFocus)) { playMovie() }
                 }
-
-                Spacer(Modifier.height(24.dp))
-                val i = info
-                Text(
-                    i?.plot ?: if (Graph.repo.account?.type == com.kendi.iptvtv.data.AccountType.XTREAM && i == null) "Bilgiler yükleniyor…" else "",
-                    maxLines = 8,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                i?.director?.let {
-                    Spacer(Modifier.height(12.dp))
-                    Text("Yönetmen: $it", color = Muted)
-                }
-                i?.cast?.let {
-                    Spacer(Modifier.height(4.dp))
-                    Text("Oyuncular: $it", color = Muted, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                }
+                i?.trailer?.takeIf { it.isNotBlank() }?.let { t -> TvButton("Fragman") { openTrailer(context, t) } }
+                TvButton(if (favK in favs) "★ Favoride" else "☆ Favori") { store.toggleFavorite(favK) }
             }
         }
     }
@@ -188,9 +166,16 @@ fun SeriesDetailScreen(series: Series) {
         value = Load.Loading
         value = load { Graph.repo.seriesInfo(series) }
     }
-    Box(Modifier.fillMaxSize()) {
+    Box(
+        Modifier
+            .fillMaxSize()
+            .background(Ground)
+    ) {
         when (val s = state) {
-            is Load.Loading -> LoadingBox("Bölümler yükleniyor…")
+            is Load.Loading -> {
+                HeroBackdrop(series.backdrop ?: series.cover, isPoster = series.backdrop == null, fallback = fallbackColor(series.name))
+                LoadingBox("Bölümler yükleniyor…")
+            }
             is Load.Err -> ErrorBox(s.message) { reload++ }
             is Load.Ok -> SeriesDetailContent(series, s.data)
         }
@@ -213,6 +198,7 @@ private fun SeriesDetailContent(series: Series, info: SeriesInfo) {
         mutableIntStateOf(resume?.season?.takeIf { it in info.seasons } ?: seasons.firstOrNull() ?: 1)
     }
     val episodes = info.seasons[season].orEmpty()
+    val backdrop = info.backdrop ?: series.backdrop
 
     // Oynatıcıdan dönünce "kaldığın yer" bilgilerini tazele
     var tick by remember { mutableIntStateOf(0) }
@@ -222,100 +208,188 @@ private fun SeriesDetailContent(series: Series, info: SeriesInfo) {
     }
     val firstFocus = rememberInitialFocus()
 
+    fun playFrom(ep: Episode) {
+        val all = allEpisodes(info)
+        val start = all.indexOfFirst { it.id == ep.id }
+        context.play(episodePlayItems(accountId, series, all, backdrop), start.coerceAtLeast(0))
+    }
+
     Box(Modifier.fillMaxSize()) {
-        Backdrop(info.backdrop ?: series.cover)
+        HeroBackdrop(backdrop ?: series.cover, isPoster = backdrop == null, fallback = fallbackColor(series.name))
         Column(
             Modifier
                 .fillMaxSize()
-                .padding(horizontal = 56.dp, vertical = 36.dp)
+                .verticalScroll(rememberScrollState())
+                .padding(start = 48.dp, top = 30.dp, bottom = 20.dp)
         ) {
-            Row {
-                Box(
-                    Modifier
-                        .width(150.dp)
-                        .aspectRatio(2f / 3f)
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(PanelLight)
+            Column(
+                Modifier.fillMaxWidth(0.64f),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text(series.name, fontSize = 34.sp, fontWeight = FontWeight.ExtraBold, lineHeight = 38.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                MetaRow(info.rating ?: series.rating, listOf(info.year ?: series.year, info.genre ?: series.genre, if (seasons.isNotEmpty()) "${seasons.size} sezon" else null))
+                info.cast?.takeIf { it.isNotBlank() }?.let {
+                    Text("Oyuncular: $it", color = Muted, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+                (info.plot ?: series.plot)?.let {
+                    Text(it, color = Color(0xFFD7DEEA), fontSize = 14.sp, lineHeight = 20.sp, maxLines = 3, overflow = TextOverflow.Ellipsis)
+                }
+                Spacer(Modifier.height(4.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    val resumeEps = if (resume != null) allEpisodes(info) else null
+                    val resumeIndex = resumeEps?.indexOfFirst { it.id == resume?.episodeId } ?: -1
+                    val firstEp = allEpisodes(info).firstOrNull()
+                    if (resume != null && resumeEps != null && resumeIndex >= 0) {
+                        TvButton(
+                            "▶  Devam et · S${resume.season} B${resume.episode}",
+                            modifier = Modifier.focusRequester(firstFocus),
+                        ) {
+                            season = resume.season
+                            context.play(episodePlayItems(accountId, series, resumeEps, backdrop), resumeIndex)
+                        }
+                    } else if (firstEp != null) {
+                        TvButton("▶  İzlemeye başla", modifier = Modifier.focusRequester(firstFocus)) { playFrom(firstEp) }
+                    }
+                    info.trailer?.takeIf { it.isNotBlank() }?.let { t -> TvButton("Fragman") { openTrailer(context, t) } }
+                    TvButton(if (favK in favs) "★ Favoride" else "☆ Favori") { store.toggleFavorite(favK) }
+                }
+            }
+
+            Spacer(Modifier.height(18.dp))
+            if (seasons.isEmpty()) {
+                Text("Bu dizi için bölüm bulunamadı.", color = Muted)
+            } else {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    LazyRow(
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        contentPadding = PaddingValues(vertical = 4.dp, horizontal = 2.dp),
+                        modifier = Modifier.weight(1f, fill = false),
+                    ) {
+                        items(seasons) { sn ->
+                            SeasonPill("Sezon $sn", selected = sn == season) { season = sn }
+                        }
+                    }
+                    Spacer(Modifier.width(12.dp))
+                    Text("${episodes.size} bölüm", color = Muted, fontSize = 12.sp, modifier = Modifier.padding(end = 48.dp))
+                }
+                Spacer(Modifier.height(10.dp))
+                LazyRow(
+                    horizontalArrangement = Arrangement.spacedBy(16.dp),
+                    contentPadding = PaddingValues(start = 2.dp, end = 48.dp, top = 6.dp, bottom = 6.dp),
                 ) {
+                    itemsIndexed(episodes) { _, ep ->
+                        EpisodeCard(ep, positions[ep.id] ?: 0L, ep.image ?: backdrop ?: series.cover) { playFrom(ep) }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SeasonPill(label: String, selected: Boolean, onClick: () -> Unit) {
+    FocusCard(
+        onClick = onClick,
+        color = Color.White.copy(alpha = 0.12f),
+        focusedColor = FocusBlue,
+        selected = selected,
+        selectedColor = Color.White,
+        shape = RoundedCornerShape(50),
+        focusScale = 1.06f,
+    ) { focused ->
+        Text(
+            label,
+            fontSize = 14.sp,
+            fontWeight = FontWeight.Bold,
+            color = if (selected && !focused) Color(0xFF0B0F17) else Color.White,
+            modifier = Modifier.padding(horizontal = 18.dp, vertical = 8.dp),
+        )
+    }
+}
+
+@Composable
+private fun EpisodeCard(ep: Episode, position: Long, image: String?, onClick: () -> Unit) {
+    FocusCard(
+        onClick = onClick,
+        modifier = Modifier.width(236.dp),
+        color = Color.Transparent,
+        focusedColor = Color.Transparent,
+        focusScale = 1.05f,
+    ) { focused ->
+        Column {
+            Box(
+                Modifier
+                    .fillMaxWidth()
+                    .aspectRatio(16f / 9f)
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(fallbackColor(ep.title))
+            ) {
+                if (!image.isNullOrBlank()) {
                     AsyncImage(
-                        model = series.cover,
-                        contentDescription = series.name,
+                        model = image,
+                        contentDescription = null,
                         contentScale = ContentScale.Crop,
                         modifier = Modifier.fillMaxSize(),
                     )
                 }
-                Spacer(Modifier.width(28.dp))
-                Column(Modifier.weight(1f)) {
-                    Text(series.name, style = MaterialTheme.typography.headlineLarge, fontWeight = FontWeight.Bold, maxLines = 2)
-                    val meta = listOfNotNull(
-                        series.rating?.takeIf { it != "0" }?.let { "★ $it" },
-                        info.genre,
-                        if (seasons.isNotEmpty()) "${seasons.size} sezon" else null,
-                    ).joinToString("   ·   ")
-                    if (meta.isNotBlank()) Text(meta, color = Muted)
-                    Spacer(Modifier.height(10.dp))
-                    (info.plot ?: series.plot)?.let {
-                        Text(it, maxLines = 4, overflow = TextOverflow.Ellipsis)
-                    }
-                    Spacer(Modifier.height(14.dp))
-                    Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                        val resumeEps = if (resume != null) allEpisodes(info) else null
-                        val resumeIndex = resumeEps?.indexOfFirst { it.id == resume?.episodeId } ?: -1
-                        if (resume != null && resumeEps != null && resumeIndex >= 0) {
-                            val pos = if (resume.positionMs > 0) " (${formatPosition(resume.positionMs)})" else ""
-                            TvButton(
-                                "▶ Devam et: S${resume.season} B${resume.episode}$pos",
-                                modifier = Modifier.focusRequester(firstFocus),
-                            ) {
-                                season = resume.season
-                                context.play(
-                                    episodePlayItems(accountId, series, resumeEps),
-                                    resumeIndex,
-                                )
-                            }
-                        }
-                        TvButton(if (favK in favs) "★ Favorilerden çıkar" else "☆ Favorilere ekle") {
-                            store.toggleFavorite(favK)
-                        }
-                    }
+                Text(
+                    "B${ep.episode}",
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.ExtraBold,
+                    modifier = Modifier
+                        .align(Alignment.TopStart)
+                        .padding(8.dp)
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(Color(0xA6000000))
+                        .padding(horizontal = 7.dp, vertical = 2.dp),
+                )
+                ep.duration?.let { durationLabel(it) }?.let {
+                    Text(
+                        it,
+                        fontSize = 11.sp,
+                        modifier = Modifier
+                            .align(Alignment.TopEnd)
+                            .padding(8.dp)
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(Color(0xA6000000))
+                            .padding(horizontal = 7.dp, vertical = 2.dp),
+                    )
+                }
+                if (position > 0) {
+                    Text(
+                        "▶ ${formatPosition(position)}",
+                        fontSize = 11.sp,
+                        color = Gold,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier
+                            .align(Alignment.BottomEnd)
+                            .padding(8.dp)
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(Color(0xA6000000))
+                            .padding(horizontal = 7.dp, vertical = 2.dp),
+                    )
                 }
             }
-
-            Spacer(Modifier.height(20.dp))
-            if (seasons.isEmpty()) {
-                Text("Bu dizi için bölüm bulunamadı.", color = Muted)
-            } else {
-                LazyRow(
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    contentPadding = PaddingValues(4.dp),
-                ) {
-                    items(seasons) { s ->
-                        TvButton(
-                            "Sezon $s",
-                            modifier = if (s == season && resume == null) Modifier.focusRequester(firstFocus) else Modifier,
-                            selected = s == season,
-                        ) { season = s }
-                    }
-                }
-                Spacer(Modifier.height(12.dp))
-                LazyColumn(
-                    verticalArrangement = Arrangement.spacedBy(6.dp),
-                    contentPadding = PaddingValues(4.dp),
-                ) {
-                    itemsIndexed(episodes) { index, ep ->
-                        EpisodeRow(ep, positions[ep.id] ?: 0L) {
-                            // Tüm sezonları sıraya koy: sezon sonunda "Sonraki bölüm" yeni sezona geçsin
-                            val all = allEpisodes(info)
-                            val start = all.indexOfFirst { it.id == ep.id }.takeIf { it >= 0 }
-                            if (start != null) {
-                                context.play(episodePlayItems(accountId, series, all), start)
-                            } else {
-                                context.play(episodePlayItems(accountId, series, episodes), index)
-                            }
-                        }
-                    }
-                }
-            }
+            Text(
+                ep.title,
+                fontSize = 13.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = if (focused) Color.White else Color(0xFFD7DEEA),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.padding(top = 8.dp, start = 2.dp, end = 2.dp),
+            )
+            Text(
+                ep.plot.orEmpty(),
+                fontSize = 11.sp,
+                lineHeight = 15.sp,
+                color = Muted,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier
+                    .height(32.dp)
+                    .padding(horizontal = 2.dp),
+            )
         }
     }
 }
@@ -327,7 +401,7 @@ private fun episodeKey(accountId: String, ep: Episode) = "ep:$accountId:${ep.id}
 fun allEpisodes(info: SeriesInfo): List<Episode> =
     info.seasons.toSortedMap().values.flatMap { list -> list.sortedBy { it.episode } }
 
-fun episodePlayItems(accountId: String, series: Series, episodes: List<Episode>): List<PlayItem> =
+fun episodePlayItems(accountId: String, series: Series, episodes: List<Episode>, backdrop: String? = series.backdrop): List<PlayItem> =
     episodes.map {
         PlayItem(
             title = it.title,
@@ -344,54 +418,8 @@ fun episodePlayItems(accountId: String, series: Series, episodes: List<Episode>)
                 season = it.season,
                 episode = it.episode,
                 episodeTitle = it.title,
+                wideImage = it.image ?: backdrop,
             ),
         )
     }
 
-@Composable
-private fun EpisodeRow(ep: Episode, position: Long, onClick: () -> Unit) {
-    FocusCard(
-        onClick = onClick,
-        modifier = Modifier
-            .fillMaxWidth()
-            .height(84.dp),
-        color = Panel.copy(alpha = 0.85f),
-        focusScale = 1.02f,
-    ) { _ ->
-        Row(
-            Modifier
-                .fillMaxSize()
-                .padding(10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Box(
-                Modifier
-                    .size(width = 112.dp, height = 63.dp)
-                    .clip(RoundedCornerShape(6.dp))
-                    .background(PanelLight),
-                contentAlignment = Alignment.Center,
-            ) {
-                Text(ep.episode.toString(), color = Muted)
-                if (!ep.image.isNullOrBlank()) {
-                    AsyncImage(
-                        model = ep.image,
-                        contentDescription = null,
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier.fillMaxSize(),
-                    )
-                }
-            }
-            Spacer(Modifier.width(16.dp))
-            Column(Modifier.weight(1f)) {
-                Text("${ep.episode}. ${ep.title}", fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                ep.plot?.let {
-                    Text(it, color = Color.White.copy(alpha = 0.7f), maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall)
-                }
-            }
-            if (position > 0) {
-                Spacer(Modifier.width(12.dp))
-                Text("▶ ${formatPosition(position)}", color = Gold, style = MaterialTheme.typography.bodySmall)
-            }
-        }
-    }
-}

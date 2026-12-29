@@ -42,6 +42,8 @@ data class Movie(
     val categoryId: String,
     val rating: String?,
     val url: String,
+    /** Sunucuya eklenme zamanı (sn), "yeni eklenenler" sıralaması için */
+    val added: Long = 0,
 )
 
 data class Series(
@@ -51,6 +53,10 @@ data class Series(
     val categoryId: String,
     val plot: String?,
     val rating: String?,
+    val backdrop: String? = null,
+    val genre: String? = null,
+    val year: String? = null,
+    val added: Long = 0,
 )
 
 data class Episode(
@@ -61,6 +67,8 @@ data class Episode(
     val plot: String?,
     val image: String?,
     val url: String,
+    /** "00:24:13" gibi; yoksa null */
+    val duration: String? = null,
 )
 
 data class SeriesInfo(
@@ -69,6 +77,9 @@ data class SeriesInfo(
     val cast: String?,
     val backdrop: String?,
     val seasons: Map<Int, List<Episode>>,
+    val rating: String? = null,
+    val year: String? = null,
+    val trailer: String? = null,
 )
 
 data class MovieInfo(
@@ -79,6 +90,8 @@ data class MovieInfo(
     val year: String?,
     val duration: String?,
     val backdrop: String?,
+    val rating: String? = null,
+    val trailer: String? = null,
 )
 
 data class EpgItem(
@@ -92,6 +105,7 @@ data class EpgItem(
 const val CAT_ALL = "__all__"
 const val CAT_FAV = "__fav__"
 const val CAT_RECENT = "__recent__"
+const val CAT_NEW = "__new__"
 
 fun favKey(type: String, accountId: String, id: String) = "$type:$accountId:$id"
 
@@ -103,6 +117,8 @@ data class HistoryEntry(
     val id: String,             // film id veya dizi id
     val title: String,          // film adı veya dizi adı
     val image: String?,
+    /** Geniş (16:9) görsel: bölüm resmi ya da arka plan; "izlemeye devam et" kartı için */
+    val wideImage: String? = null,
     val episodeId: String?,
     val season: Int,
     val episode: Int,
@@ -115,7 +131,7 @@ data class HistoryEntry(
 )
 
 /** Aile içi izleme profili. "default" kimlikli ana profil silinemez. */
-data class Profile(val id: String, val name: String, val color: Int)
+data class Profile(val id: String, val name: String, val color: Int, val icon: String = "")
 
 const val DEFAULT_PROFILE = "default"
 

@@ -87,6 +87,7 @@ data class WatchMeta(
     val season: Int = 0,
     val episode: Int = 0,
     val episodeTitle: String? = null,
+    val wideImage: String? = null,
 )
 
 /** Oynatıcıya liste aktarmak için (büyük listeleri Intent ile taşımamak adına). */
@@ -1599,6 +1600,7 @@ class PlayerActivity : ComponentActivity() {
                 id = m.id,
                 title = m.title,
                 image = m.image,
+                wideImage = m.wideImage,
                 episodeId = m.episodeId,
                 season = m.season,
                 episode = m.episode,

@@ -68,7 +68,7 @@ import com.kendi.iptvtv.player.startMultiView
 import kotlinx.coroutines.delay
 
 @Composable
-fun LiveScreen() {
+fun LiveScreen(startInGuide: Boolean = false) {
     val repo = Graph.repo
     var reload by remember { mutableIntStateOf(0) }
     val state by produceState<Load<Pair<List<Category>, List<LiveChannel>>>>(Load.Loading, reload) {
@@ -78,7 +78,7 @@ fun LiveScreen() {
     when (val s = state) {
         is Load.Loading -> LoadingBox("Kanallar yükleniyor…")
         is Load.Err -> ErrorBox(s.message) { reload++ }
-        is Load.Ok -> LiveContent(s.data.first, s.data.second)
+        is Load.Ok -> LiveContent(s.data.first, s.data.second, startInGuide)
     }
 }
 
@@ -114,7 +114,7 @@ fun Context.playArchive(channel: LiveChannel, item: EpgItem) {
 }
 
 @Composable
-private fun LiveContent(categories: List<Category>, channels: List<LiveChannel>) {
+private fun LiveContent(categories: List<Category>, channels: List<LiveChannel>, startInGuide: Boolean) {
     val context = LocalContext.current
     val store = Graph.store
     val accountId = Graph.repo.account?.id.orEmpty()
@@ -127,7 +127,7 @@ private fun LiveContent(categories: List<Category>, channels: List<LiveChannel>)
     var selectedCat by rememberSaveable { mutableStateOf(CAT_ALL) }
     var query by rememberSaveable { mutableStateOf("") }
     var focusedId by rememberSaveable { mutableStateOf<String?>(null) }
-    var guide by rememberSaveable { mutableStateOf(false) }
+    var guide by rememberSaveable { mutableStateOf(startInGuide) }
     var restoreFocus by remember { mutableStateOf(false) }
     val listState = rememberLazyListState()
     val catFocus = rememberInitialFocus()
@@ -166,7 +166,8 @@ private fun LiveContent(categories: List<Category>, channels: List<LiveChannel>)
     }
 
     if (guide) {
-        BackHandler {
+        // Ana sayfadaki "Yayın akışı" kutusundan gelindiyse Geri ana sayfaya döner
+        BackHandler(enabled = !startInGuide) {
             guide = false
             restoreFocus = true
         }

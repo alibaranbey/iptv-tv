@@ -123,6 +123,7 @@ class XtreamApi(
                 categoryId = o.str("category_id") ?: "",
                 rating = o.str("rating"),
                 url = "$base/movie/$user/$pass/$id.$ext",
+                added = o.str("added")?.toLongOrNull() ?: 0,
             )
         }
         return list
@@ -140,6 +141,8 @@ class XtreamApi(
             year = (info.str("releasedate") ?: info.str("release_date"))?.take(4),
             duration = info.str("duration"),
             backdrop = firstImage(info.opt("backdrop_path")) ?: info.str("cover_big"),
+            rating = info.str("rating")?.takeIf { it != "0" && it != "0.0" },
+            trailer = info.str("youtube_trailer"),
         )
     }
 
@@ -157,6 +160,10 @@ class XtreamApi(
                 categoryId = o.str("category_id") ?: "",
                 plot = o.str("plot"),
                 rating = o.str("rating"),
+                backdrop = firstImage(o.opt("backdrop_path")),
+                genre = o.str("genre"),
+                year = (o.str("releaseDate") ?: o.str("release_date") ?: o.str("year"))?.take(4),
+                added = o.str("last_modified")?.toLongOrNull() ?: 0,
             )
         }
         return list
@@ -183,6 +190,7 @@ class XtreamApi(
                 plot = epInfo?.str("plot"),
                 image = epInfo?.str("movie_image"),
                 url = "$base/series/$user/$pass/$id.$ext",
+                duration = epInfo?.str("duration"),
             )
         }
 
@@ -209,8 +217,11 @@ class XtreamApi(
             plot = info.str("plot") ?: series.plot,
             genre = info.str("genre"),
             cast = info.str("cast"),
-            backdrop = firstImage(info.opt("backdrop_path")),
+            backdrop = firstImage(info.opt("backdrop_path")) ?: series.backdrop,
             seasons = seasons.mapValues { (_, list) -> list.sortedBy { it.episode } },
+            rating = (info.str("rating") ?: series.rating)?.takeIf { it != "0" && it != "0.0" },
+            year = (info.str("releaseDate") ?: info.str("release_date"))?.take(4) ?: series.year,
+            trailer = info.str("youtube_trailer"),
         )
     }
 

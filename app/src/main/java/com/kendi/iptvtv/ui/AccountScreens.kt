@@ -39,6 +39,9 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.draw.clip
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.layout.size
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
@@ -244,183 +247,123 @@ fun LoginScreen(nav: Nav, edit: Account?) {
         }
     }
 
-    Column(
+    Row(
         Modifier
             .fillMaxSize()
-            .verticalScroll(rememberScrollState())
-            .padding(horizontal = 160.dp, vertical = 40.dp)
+            .background(Ground)
+            .padding(horizontal = 56.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(48.dp),
     ) {
-        Text(
-            if (edit == null) "Hesap ekle" else "Hesabı düzenle",
-            style = MaterialTheme.typography.displaySmall,
-            fontWeight = FontWeight.Bold,
-        )
-        Spacer(Modifier.height(20.dp))
-        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            TvButton(
-                "Xtream Codes API",
-                modifier = Modifier.focusRequester(firstFocus),
-                selected = type == AccountType.XTREAM,
-            ) { type = AccountType.XTREAM }
-            TvButton("M3U adresi", selected = type == AccountType.M3U) { type = AccountType.M3U }
-        }
-        Spacer(Modifier.height(20.dp))
-        TvTextField(name, { name = it }, "Hesap adı (isteğe bağlı)")
-        Spacer(Modifier.height(12.dp))
-        if (type == AccountType.XTREAM) {
-            TvTextField(server, { server = it }, "Sunucu adresi (ör. http://ornek.com:8080)", keyboardType = KeyboardType.Uri)
-            Spacer(Modifier.height(12.dp))
-            TvTextField(username, { username = it }, "Kullanıcı adı")
-            Spacer(Modifier.height(12.dp))
-            TvTextField(
-                password, { password = it }, "Şifre",
-                password = true,
-                keyboardType = KeyboardType.Password,
-                imeAction = ImeAction.Done,
-                onDone = { submit() },
-            )
-        } else {
-            TvTextField(
-                m3uUrl, { m3uUrl = it }, "M3U adresi (http://…)",
-                keyboardType = KeyboardType.Uri,
-                imeAction = ImeAction.Done,
-                onDone = { submit() },
-            )
-            Spacer(Modifier.height(6.dp))
+        Column(Modifier.weight(0.4f), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+            Box(
+                Modifier
+                    .size(52.dp)
+                    .clip(RoundedCornerShape(15.dp))
+                    .background(FocusBlue),
+                contentAlignment = Alignment.Center,
+            ) { Text("▶", fontSize = 22.sp, fontWeight = FontWeight.Bold) }
+            Text(if (edit == null) "Hesap ekle" else "Hesabı düzenle", fontSize = 32.sp, fontWeight = FontWeight.ExtraBold)
             Text(
-                "İpucu: get.php?username=…&password=… içeren bir adres girerseniz otomatik olarak Xtream hesabına çevrilir.",
-                color = Muted,
-                style = MaterialTheme.typography.bodySmall,
+                "IPTV sağlayıcınızdan aldığınız bilgileri girin. Birden fazla hesap ekleyip aralarında geçiş yapabilirsiniz.",
+                color = Color(0xFFC7CFDB),
+                fontSize = 14.sp,
+                lineHeight = 21.sp,
             )
-        }
-        Spacer(Modifier.height(24.dp))
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            TvButton(if (busy) "Bağlanılıyor…" else "Giriş yap") { submit() }
-            if (Graph.store.accounts().isNotEmpty()) {
-                TvButton("Vazgeç") { nav.replaceAll(Screen.Accounts) }
-            }
-            if (busy) CircularProgressIndicator(color = Accent, modifier = Modifier.height(32.dp))
-        }
-        error?.let {
-            Spacer(Modifier.height(16.dp))
-            Text(it, color = Color(0xFFFF6B6B))
-        }
-    }
-}
-
-// =============================== ANA SAYFA ===============================
-@Composable
-fun HomeScreen(nav: Nav) {
-    val repo = Graph.repo
-    val acc = repo.account
-    val info = repo.userInfo
-    val firstFocus = rememberInitialFocus()
-    val context = LocalContext.current
-
-    // Ana sayfa her açıldığında (en fazla 30 dakikada bir) güncelleme denetle
-    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
-        Updater.checkIfDue(context, repo.http)
-    }
-
-    // "Açılışta son kanal": oturumun ilk ana sayfa açılışında son izlenen kanalı başlat
-    LaunchedEffect(Unit) {
-        if (Graph.autoStartDone) return@LaunchedEffect
-        Graph.autoStartDone = true
-        if (!Graph.store.autoStartLive) return@LaunchedEffect
-        val accId = acc?.id ?: return@LaunchedEffect
-        val lastId = Graph.store.recentLive.value.firstOrNull { it.startsWith("$accId|") }?.substringAfter('|')
-            ?: return@LaunchedEffect
-        val chs = runCatching { repo.liveChannels() }.getOrNull() ?: return@LaunchedEffect
-        val idx = chs.indexOfFirst { it.id == lastId }
-        if (idx >= 0) context.play(chs.map { it.toPlayItem() }, idx)
-    }
-
-    Column(
-        Modifier
-            .fillMaxSize()
-            .verticalScroll(rememberScrollState())
-            .padding(horizontal = 64.dp, vertical = 40.dp)
-    ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Column(Modifier.weight(1f)) {
-                Text("IPTV TV", style = MaterialTheme.typography.displaySmall, fontWeight = FontWeight.Bold)
-                Text((acc?.name ?: "") + "  ·  Profil: " + Graph.store.activeProfile.name, color = Muted)
-            }
-            Column(horizontalAlignment = Alignment.End) {
-                if (info != null) {
-                    Text(
-                        "Bitiş: " + (info.expDate?.let { formatDate(it) } ?: "Süresiz"),
-                        color = Muted,
-                    )
-                    val cons = listOfNotNull(info.activeConnections, info.maxConnections)
-                    if (cons.size == 2) Text("Bağlantı: ${cons[0]} / ${cons[1]}", color = Muted)
-                } else if (acc?.type == AccountType.M3U) {
-                    Text("M3U listesi", color = Muted)
+            listOf(
+                "Canlı TV, film ve diziler tek yerde",
+                "Yayın akışı ve arşiv (sağlayıcı destekliyorsa)",
+                "Bilgiler yalnızca bu TV'de saklanır",
+            ).forEach {
+                Row {
+                    Text("✓", color = Color(0xFF30A46C), fontWeight = FontWeight.ExtraBold, fontSize = 13.sp)
+                    Spacer(Modifier.width(10.dp))
+                    Text(it, color = Muted, fontSize = 13.sp)
                 }
             }
         }
-        Spacer(Modifier.height(16.dp))
-        UpdatePanel(showAll = false)
-        Spacer(Modifier.height(20.dp))
-        Row(
+
+        Column(
             Modifier
-                .fillMaxWidth()
-                .height(200.dp),
-            horizontalArrangement = Arrangement.spacedBy(28.dp),
+                .weight(0.6f)
+                .clip(RoundedCornerShape(20.dp))
+                .background(Color(0xFF121826))
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 24.dp, vertical = 20.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            HomeTile(
-                "Canlı TV", "Kanallar ve yayın akışı",
-                listOf(Color(0xFF1E6BFF), Color(0xFF0E3A99)),
+            Row(
                 Modifier
-                    .weight(1f)
-                    .fillMaxHeight()
-                    .focusRequester(firstFocus),
-            ) { nav.push(Screen.LiveTv) }
-            HomeTile(
-                "Filmler", "İsteğe bağlı filmler",
-                listOf(Color(0xFFE5484D), Color(0xFF7A1D21)),
-                Modifier
-                    .weight(1f)
-                    .fillMaxHeight(),
-            ) { nav.push(Screen.Movies) }
-            HomeTile(
-                "Diziler", "Sezonlar ve bölümler",
-                listOf(Color(0xFF30A46C), Color(0xFF14522F)),
-                Modifier
-                    .weight(1f)
-                    .fillMaxHeight(),
-            ) { nav.push(Screen.SeriesList) }
-        }
-        Spacer(Modifier.height(24.dp))
-        ContinueWatchingRow(Modifier.padding(bottom = 24.dp))
-        Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-            TvButton("Profil değiştir") { nav.replaceAll(Screen.Profiles) }
-            TvButton("Hesap değiştir") { nav.replaceAll(Screen.Accounts) }
-            TvButton("Ayarlar") { nav.push(Screen.Settings) }
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(Color(0xFF0B0F17))
+                    .padding(5.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                TypeTab("Xtream (kullanıcı adı ve şifre)", type == AccountType.XTREAM, Modifier.weight(1f).focusRequester(firstFocus)) {
+                    type = AccountType.XTREAM
+                }
+                TypeTab("M3U bağlantısı", type == AccountType.M3U, Modifier.weight(1f)) { type = AccountType.M3U }
+            }
+            TvTextField(name, { name = it }, "Hesap adı (isteğe bağlı)")
+            if (type == AccountType.XTREAM) {
+                TvTextField(server, { server = it }, "Sunucu adresi (ör. http://ornek.com:8080)", keyboardType = KeyboardType.Uri)
+                TvTextField(username, { username = it }, "Kullanıcı adı")
+                TvTextField(
+                    password, { password = it }, "Şifre",
+                    password = true,
+                    keyboardType = KeyboardType.Password,
+                    imeAction = ImeAction.Done,
+                    onDone = { submit() },
+                )
+            } else {
+                TvTextField(
+                    m3uUrl, { m3uUrl = it }, "M3U adresi (http://…)",
+                    keyboardType = KeyboardType.Uri,
+                    imeAction = ImeAction.Done,
+                    onDone = { submit() },
+                )
+                Text(
+                    "İpucu: get.php?username=…&password=… içeren bir adres girerseniz otomatik olarak Xtream hesabına çevrilir.",
+                    color = Muted,
+                    fontSize = 12.sp,
+                )
+            }
+            error?.let { Text(it, color = Color(0xFFFF6B6B), fontSize = 13.sp) }
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                TvButton(if (busy) "Bağlanılıyor…" else "Giriş yap") { submit() }
+                if (Graph.store.accounts().isNotEmpty()) {
+                    TvButton("Vazgeç") { nav.replaceAll(Screen.Accounts) }
+                }
+                if (busy) CircularProgressIndicator(color = Accent, modifier = Modifier.height(28.dp))
+            }
         }
     }
 }
 
 @Composable
-private fun HomeTile(
-    title: String,
-    subtitle: String,
-    colors: List<Color>,
-    modifier: Modifier,
-    onClick: () -> Unit,
-) {
-    FocusCard(onClick = onClick, modifier = modifier, color = Color.Transparent, focusedColor = Color.Transparent, focusScale = 1.06f) { _ ->
-        Box(
-            Modifier
-                .fillMaxSize()
-                .background(Brush.linearGradient(colors))
-                .padding(28.dp)
-        ) {
-            Column(Modifier.align(Alignment.BottomStart)) {
-                Text(title, fontSize = 34.sp, fontWeight = FontWeight.Bold, color = Color.White)
-                Text(subtitle, color = Color.White.copy(alpha = 0.8f))
-            }
-        }
+private fun TypeTab(label: String, selected: Boolean, modifier: Modifier, onClick: () -> Unit) {
+    FocusCard(
+        onClick = onClick,
+        modifier = modifier.height(40.dp),
+        color = Color.Transparent,
+        focusedColor = FocusBlue,
+        selected = selected,
+        selectedColor = Color.White,
+        shape = RoundedCornerShape(9.dp),
+        focusScale = 1.02f,
+    ) { focused ->
+        Text(
+            label,
+            fontSize = 13.sp,
+            fontWeight = FontWeight.Bold,
+            color = if (selected && !focused) Color(0xFF0B0F17) else Color.White,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier
+                .align(Alignment.Center)
+                .padding(horizontal = 8.dp),
+        )
     }
 }
 

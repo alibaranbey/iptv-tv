@@ -282,7 +282,7 @@ class Store(context: Context) {
         val list = mutableListOf<Profile>()
         for (i in 0 until arr.length()) {
             val o = arr.optJSONObject(i) ?: continue
-            list += Profile(o.optString("id"), o.optString("name"), o.optInt("color"))
+            list += Profile(o.optString("id"), o.optString("name"), o.optInt("color"), o.optString("icon"))
         }
         if (list.none { it.id == DEFAULT_PROFILE }) list.add(0, Profile(DEFAULT_PROFILE, "Ana profil", 0))
         return list
@@ -290,7 +290,7 @@ class Store(context: Context) {
 
     private fun writeProfiles(list: List<Profile>) {
         val arr = JSONArray()
-        list.forEach { arr.put(JSONObject().put("id", it.id).put("name", it.name).put("color", it.color)) }
+        list.forEach { arr.put(JSONObject().put("id", it.id).put("name", it.name).put("color", it.color).put("icon", it.icon)) }
         prefs.edit().putString("profiles", arr.toString()).apply()
     }
 
@@ -316,17 +316,21 @@ class Store(context: Context) {
         favOrd.value = loadFavOrder()
     }
 
-    fun addProfile(name: String): Profile {
+    fun addProfile(name: String, color: Int? = null, icon: String = ""): Profile {
         val list = profiles()
         val used = list.map { it.color }.toSet()
-        val color = (0 until 6).firstOrNull { it !in used } ?: (list.size % 6)
-        val p = Profile(java.util.UUID.randomUUID().toString().take(8), name, color)
+        val c = color ?: (0 until 8).firstOrNull { it !in used } ?: (list.size % 8)
+        val p = Profile(java.util.UUID.randomUUID().toString().take(8), name, c, icon)
         writeProfiles(list + p)
         return p
     }
 
     fun renameProfile(id: String, name: String) {
         writeProfiles(profiles().map { if (it.id == id) it.copy(name = name) else it })
+    }
+
+    fun updateProfile(id: String, name: String, color: Int, icon: String) {
+        writeProfiles(profiles().map { if (it.id == id) it.copy(name = name, color = color, icon = icon) else it })
     }
 
     /** Profili ve ona ait favori, geçmiş ve kaldığın yer kayıtlarını siler. Ana profil silinemez. */
@@ -382,6 +386,7 @@ class Store(context: Context) {
                 id = o.optString("id"),
                 title = o.optString("title"),
                 image = o.optString("image").takeIf { it.isNotBlank() },
+                wideImage = o.optString("wide").takeIf { it.isNotBlank() },
                 episodeId = o.optString("episodeId").takeIf { it.isNotBlank() },
                 season = o.optInt("season"),
                 episode = o.optInt("episode"),
@@ -407,6 +412,7 @@ class Store(context: Context) {
                     .put("id", e.id)
                     .put("title", e.title)
                     .put("image", e.image ?: "")
+                    .put("wide", e.wideImage ?: "")
                     .put("episodeId", e.episodeId ?: "")
                     .put("season", e.season)
                     .put("episode", e.episode)
